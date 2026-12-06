@@ -599,7 +599,7 @@ class SettingsApp : public IApp {
       const esp_partition_t* running = esp_ota_get_running_partition();
       char info[420];
       snprintf(info, sizeof(info),
-        "OS    : NOTHING // METRO OS v2.0 (%lu FPS · DUAL-FB VSYNC)\n"
+        "OS    : NOTHING // METRO OS v2.0.1 (%lu FPS · DUAL-FB VSYNC)\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB)\n"
         "RED   : IP %s · MAC %s",

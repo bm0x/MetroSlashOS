@@ -62,6 +62,7 @@ enum class PowerState : uint8_t {
 };
 static volatile PowerState s_powerState = PowerState::ACTIVE;
 static uint32_t  s_lastActivityMs = 0;
+static uint32_t  s_stateGuardUntilMs = 0;
 
 // GT911 Double-Tap Wake & Status-Bar Double-Tap Lock detector
 static bool      s_prevPressed = false;
@@ -95,8 +96,25 @@ bool isScreenOff() {
 static void buildLockScreen();
 static void dismissLockScreen(bool animated = true);
 
+static void resetTouchGesturesAndGuard(uint32_t guardMs = 700) {
+  s_swipeTracking = false;
+  s_swipeConsumed = true;
+  s_lastTopTapMs = 0;
+  s_lastWakeTapMs = 0;
+  s_pendingOpenDrawer = false;
+  s_pendingCloseDrawer = false;
+  s_pendingGestureBack = false;
+  s_pendingGestureHome = false;
+  s_pendingWakeLock = false;
+  s_pendingUnlock = false;
+  s_pendingLockOff = false;
+  s_stateGuardUntilMs = millis() + guardMs;
+}
+
 void lockScreen(bool turnOffBacklight) {
   if (!s_bootFinished) return;
+  if ((int32_t)(millis() - s_stateGuardUntilMs) < 0 && s_powerState == PowerState::ACTIVE) return;
+  resetTouchGesturesAndGuard(650);
   UIKit::closeModalAndKeyboard();
   if (s_actionDrawer) {
     lv_obj_delete(s_actionDrawer);
@@ -120,6 +138,7 @@ void lockScreen(bool turnOffBacklight) {
 
 void wakeToLockScreen() {
   if (!s_bootFinished) return;
+  resetTouchGesturesAndGuard(500);
   if (!s_lockOverlay) {
     buildLockScreen();
   }
@@ -163,6 +182,18 @@ void handleTouchGesture(bool pressed, int16_t x, int16_t y) {
   if (!s_bootFinished) return;
   uint32_t now = millis();
 
+  // During post-transition guard window, ignore residual finger lift/bounce!
+  if ((int32_t)(now - s_stateGuardUntilMs) < 0) {
+    if (!pressed) {
+      s_prevPressed = false;
+      s_swipeTracking = false;
+      s_swipeConsumed = false;
+    } else {
+      s_prevPressed = true;
+    }
+    return;
+  }
+
   // ---- STATE 1: SCREEN OFF -> GT911 DOUBLE-TAP TO WAKE ----
   if (s_powerState == PowerState::SCREEN_OFF) {
     if (pressed && !s_prevPressed) {
@@ -189,7 +220,7 @@ void handleTouchGesture(bool pressed, int16_t x, int16_t y) {
 
   if (pressed) s_lastActivityMs = now;
 
-  // ---- STATE 2: LOCK SCREEN -> SWIPE UP FROM CENTER/BOTTOM TO UNLOCK ----
+  // ---- STATE 2: LOCK SCREEN -> SWIPE UP FROM ANYWHERE TO UNLOCK ----
   if (s_powerState == PowerState::LOCK_SCREEN) {
     if (pressed) {
       if (!s_swipeTracking) {
@@ -200,7 +231,7 @@ void handleTouchGesture(bool pressed, int16_t x, int16_t y) {
       } else if (!s_swipeConsumed) {
         int16_t dx = x - s_swipeStartX; int16_t adx = dx < 0 ? -dx : dx;
         int16_t dy = y - s_swipeStartY; int16_t ady = dy < 0 ? -dy : dy;
-        if (s_swipeStartY >= 180 && dy <= -52 && ady > adx) {
+        if (dy <= -42 && ady > adx) {
           s_swipeConsumed = true;
           s_pendingUnlock = true;
         }
@@ -429,7 +460,7 @@ static void buildActionDrawerWidgets() {
   lv_obj_set_style_text_color(hdr, UIKit::C(th.accent), 0);
 
   char statBuf[120];
-  snprintf(statBuf, sizeof(statBuf), "v2.0 · %lu FPS · IP %s · SD %s",
+  snprintf(statBuf, sizeof(statBuf), "v2.0.1 · %lu FPS · IP %s · SD %s",
            (unsigned long)g_osCurrentFps,
            WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "OFF",
            BoardHAL::g_state.sd_ok ? "OK" : "--");
@@ -711,7 +742,7 @@ static void buildLockScreen() {
   UIKit::styleFlatBox(dot, th.accent, th.accent, LV_RADIUS_CIRCLE);
 
   lv_obj_t* brand = lv_label_create(s_lockOverlay);
-  lv_label_set_text(brand, "NOTHING // METRO OS v2.0  ·  BLOQUEADO");
+  lv_label_set_text(brand, "NOTHING // METRO OS v2.0.1  ·  BLOQUEADO");
   lv_obj_set_style_text_font(brand, &font_sm_12, 0);
   lv_obj_set_style_text_color(brand, UIKit::C(th.muted), 0);
   lv_obj_align(brand, LV_ALIGN_TOP_LEFT, 18, 2);
@@ -794,30 +825,46 @@ static void buildLockScreen() {
     }
   }
 
-  // Quick Screen-Off Standby button
+  // Quick Screen-Off Standby button placed safely at TOP-RIGHT (away from center/bottom swipe-up!)
   lv_obj_t* sleepBtn = lv_btn_create(s_lockOverlay);
-  lv_obj_set_size(sleepBtn, 210, 38);
-  lv_obj_align(sleepBtn, LV_ALIGN_BOTTOM_MID, 0, -54);
+  lv_obj_set_size(sleepBtn, 148, 34);
+  lv_obj_align(sleepBtn, LV_ALIGN_TOP_RIGHT, 0, 26);
   UIKit::styleFlatBox(sleepBtn, 0x141414, 0x333333, 2);
   lv_obj_t* sl = lv_label_create(sleepBtn);
-  lv_label_set_text(sl, "APAGAR PANTALLA");
+  lv_label_set_text(sl, "APAGAR LCD");
   lv_obj_set_style_text_font(sl, &font_sm_12, 0);
   lv_obj_set_style_text_color(sl, UIKit::C(th.muted), 0);
   lv_obj_center(sl);
-  lv_obj_add_event_cb(sleepBtn, [](lv_event_t*) { lockScreen(true); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(sleepBtn, [](lv_event_t*) {
+    if (!s_swipeConsumed && s_powerState == PowerState::LOCK_SCREEN) {
+      lockScreen(true);
+    }
+  }, LV_EVENT_CLICKED, nullptr);
 
-  // Unlock swipe cue
-  lv_obj_t* pill = lv_obj_create(s_lockOverlay);
+  // Unlock swipe cue (plus optional clean 1-tap unlock pill at bottom)
+  lv_obj_t* unlockHit = lv_btn_create(s_lockOverlay);
+  lv_obj_set_size(unlockHit, 420, 44);
+  lv_obj_align(unlockHit, LV_ALIGN_BOTTOM_MID, 0, 2);
+  lv_obj_set_style_bg_opa(unlockHit, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(unlockHit, 0, 0);
+  lv_obj_set_style_pad_all(unlockHit, 0, 0);
+  lv_obj_add_event_cb(unlockHit, [](lv_event_t*) {
+    if (s_powerState == PowerState::LOCK_SCREEN) {
+      s_pendingUnlock = true;
+    }
+  }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* pill = lv_obj_create(unlockHit);
   lv_obj_set_size(pill, 120, 4);
-  lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -24);
+  lv_obj_align(pill, LV_ALIGN_TOP_MID, 0, 4);
   UIKit::styleFlatBox(pill, th.accent, th.accent, 2);
   lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);
 
-  lv_obj_t* hint = lv_label_create(s_lockOverlay);
+  lv_obj_t* hint = lv_label_create(unlockHit);
   lv_label_set_text(hint, "^ DESLIZA HACIA ARRIBA PARA DESBLOQUEAR ^");
   lv_obj_set_style_text_font(hint, &font_sm_12, 0);
   lv_obj_set_style_text_color(hint, UIKit::C(0xCCCCCC), 0);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -4);
 
   updateHomePillVisibility();
 }
@@ -825,8 +872,11 @@ static void buildLockScreen() {
 static void dismissLockScreen(bool animated) {
   if (!s_lockOverlay) {
     s_powerState = PowerState::ACTIVE;
+    s_lastActivityMs = millis();
+    resetTouchGesturesAndGuard(700);
     return;
   }
+  resetTouchGesturesAndGuard(800);
   auto doUnlock = [&]() {
     if (s_lockOverlay) {
       lv_obj_delete(s_lockOverlay);
@@ -834,11 +884,12 @@ static void dismissLockScreen(bool animated) {
       s_lockClockLbl = s_lockDateLbl = nullptr;
     }
     s_powerState = PowerState::ACTIVE;
-    s_lastActivityMs = millis();
     updateHomePillVisibility();
   };
   if (animated) runCompositedTransition(RGB_TRANS_HOME_UP, 9, doUnlock);
   else          doUnlock();
+  s_lastActivityMs = millis();
+  resetTouchGesturesAndGuard(700);
 }
 
 static void buildBootScreen() {
@@ -849,7 +900,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "NOTHING // METRO OS v2.0  ·  STABLE · LOCK · OTA · C COMPOSITOR");
+  lv_label_set_text(topTag, "NOTHING // METRO OS v2.0.1  ·  STABLE · LOCK · OTA · C COMPOSITOR");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);

@@ -79,7 +79,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println(" NOTHING // METRO OS v2.0 (STABLE RELEASE)  ");
+  Serial.println(" NOTHING // METRO OS v2.0.1 (LOCK FIX)      ");
   Serial.println("=============================================");
 
   // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 16MHz + MicroSD)
