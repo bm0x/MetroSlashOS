@@ -3,7 +3,7 @@
 Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3-Touch-LCD-7** (800×480 RGB565, táctil capacitivo GT911, expansor I²C CH422G/CH32V003, 16 MB Flash, 8 MB Octal PSRAM a 80 MHz, MicroSD con Hot-Plug), fusionando la claridad tipográfica de **NothingOS** (`Doto`, `Space Grotesk`, `Space Mono`) con el lenguaje visual y modular de **Metro UI**.
 
 > **Repositorio oficial:** `https://github.com/bm0x/MetroSlashOS`  
-> **Última versión:** `v2.1.3` + `Recovery v2.2` *(Home minimalista + OTA HTTPS sin glitches DMA + DevBridge telemetría y capturas de pantalla)*
+> **Última versión:** `v2.2.0` + `Recovery v2.2` *(MetroNet v2.0 Híbrido: HTML+CSS+Micro-JS nativo compatible con Astro + Modo PRO Chromium remoto sin cables)*
 
 ---
 
@@ -30,7 +30,9 @@ Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3
 - **Centro de Notificaciones y Respuestas Rápidas (`notif_center.h`)**: recibe mensajes vía **HTTP (`POST /api/notify`)** o **BLE GATT (`0xFFF0 / 0xFFF1`)**, muestra alertas con el banner *Toast* superior, los agrupa en el panel desplegable y permite responder con frases rápidas o teclado táctil de 5 filas (devolviendo respuestas por BLE `0xFFF2` y HTTP `/api/replies`).
 
 ### Aplicaciones Integradas y Almacenamiento
-- **MetroNet Browser (`web_engine.h`)**: motor streaming HTML/XML/RSS/JSON por bloques de 1 KB con enlaces navegables, búsqueda DuckDuckGo Lite, historial, caché MicroSD y visor offline (`/web/saved/`).
+- **MetroNet v2.0 Híbrido (`web_engine.h`, `micro_js.h`, `scripts/metronet_pro.mjs`)**:
+  - **Modo Nativo Autónomo (ESP32-S3):** parser streaming HTML/CSS/XML/RSS + `<![CDATA[...]]>` + elementos interactivos (`<input>`, `<button onclick>`, `<code>`, `<hr>`, estilos CSS inline/`<style>`) + intérprete **Micro-JS** embebido (`getElementById`, `.innerText`, `.value`, `.style`, `alert`, `sys.*`), ideal para sitios **Astro**, wikis, RSS y *web-apps* offline en MicroSD (`app://demo`).
+  - **Modo PRO Inalámbrico (Chromium/Edge remoto):** puente Node.js sin dependencias (`scripts/start_metronet_pro.ps1`, desplegable en PC, Raspberry Pi o VPS) que renderiza cualquier web moderna HTML5/CSS3/JS a 800×388 en escala táctil móvil y la transmite en RGB565 directo a PSRAM por Wi-Fi con soporte de toques, scroll y teclado.
 - **Calendario y Notas (`pim_storage.h`)**: persistencia dual en MicroSD (`/data/*.json`) con respaldo automático en NVS.
 - **Motor de Temas (`theme_engine.h`)**: 6 temas integrados (Nothing Metro, Metro Classic, Navidad, Año Nuevo, Halloween, Cumpleaños) con detección automática por fecha NTP y soporte `/themes/custom.json`.
 - **MicroSD Hot-Plug por SPI crudo (`CMD0`)**: sonda de `< 0.3 ms` en Core 0 sin asignaciones VFS que monta/desmonta la tarjeta en vivo sin reiniciar.

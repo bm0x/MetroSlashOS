@@ -36,6 +36,7 @@ struct OSConfig {
 
   String browserHomeUrl = "https://feeds.bbci.co.uk/mundo/rss.xml";
   bool browserReaderMode = true;
+  String proProxyUrl = "http://192.168.100.115:8787";
 
   String otaUrl = "";
 
@@ -64,6 +65,7 @@ struct OSConfig {
     ytmAutoPoll       = p.getBool("ytm_poll", false);
     browserHomeUrl    = p.getString("web_home", "https://feeds.bbci.co.uk/mundo/rss.xml");
     browserReaderMode = p.getBool("web_rdr", true);
+    proProxyUrl       = p.getString("pro_url", "http://192.168.100.115:8787");
     otaUrl            = p.getString("ota_url", "");
     p.end();
   }
@@ -110,6 +112,7 @@ struct OSConfig {
     putBoolDiff("ytm_poll", ytmAutoPoll);
     putStrDiff("web_home", browserHomeUrl);
     putBoolDiff("web_rdr", browserReaderMode);
+    putStrDiff("pro_url", proProxyUrl);
     putStrDiff("ota_url", otaUrl);
     p.end();
   }

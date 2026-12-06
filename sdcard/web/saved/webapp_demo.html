@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>MetroNet v2.0 — WebApp Local (HTML + CSS + Micro-JS)</title>
+<style>
+  h1 { color: #D71921; font-size: 26px; }
+  .card { background-color: #161616; border-color: #333333; color: #FFFFFF; }
+  .accent { background-color: #D71921; color: #FFFFFF; }
+  .ok { background-color: #0F291A; border-color: #2ED573; color: #2ED573; }
+  #counter { color: #FFD32A; font-size: 22px; background-color: #141414; border-color: #FFD32A; }
+</style>
+</head>
+<body>
+  <h1>METRONET v2.0 HÍBRIDO</h1>
+  <p class="card">Archivo HTML + CSS + JavaScript cargado directo desde MicroSD (/web/saved/webapp_demo.html) sin internet.</p>
+  <hr>
+  <p id="counter">Contador JS: 0</p>
+  <button class="accent" onclick="sumar()">+1 CONTADOR (JAVASCRIPT)</button>
+  <button onclick="mostrarSys()">LEER TELEMETRÍA ESP32 (JS)</button>
+  <input id="nombre" type="text" placeholder="Escribe tu nombre..." value="Rafael">
+  <button onclick="saludar()">SALUDAR CON MICRO-JS</button>
+  <p id="salida" class="ok">Listo · Toca cualquier botón para ejecutar Micro-JS.</p>
+  <script>
+    let n = 0;
+    function sumar() {
+      n++;
+      document.getElementById("counter").innerText = "Contador JS: " + n;
+      if (n >= 5) {
+        document.getElementById("counter").style.color = "#2ED573";
+        document.getElementById("salida").innerText = "¡Llegaste a " + n + " clics con Micro-JS!";
+      }
+    }
+    function saludar() {
+      let nom = document.getElementById("nombre").value;
+      document.getElementById("salida").innerText = "Hola " + nom + " · MetroSlashOS v2.2.0 (" + sys.time() + ")";
+      alert("Hola " + nom + " desde Micro-JS!");
+    }
+    function mostrarSys() {
+      document.getElementById("salida").innerText = "SRAM " + sys.sram() + " KB · PSRAM " + sys.psram() + " KB · IP " + sys.ip();
+    }
+  </script>
+</body>
+</html>

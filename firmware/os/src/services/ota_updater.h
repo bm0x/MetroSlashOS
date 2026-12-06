@@ -23,7 +23,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION   = "2.1.3";
+static constexpr const char* CURRENT_VERSION   = "2.2.0";
 static constexpr const char* GITHUB_MANIFEST   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 
@@ -37,7 +37,7 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.1.3 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.2.0 · Toca 'BUSCAR OTA'";
 
 inline void ensureMutex() {
   if (!g_statusMutex) g_statusMutex = xSemaphoreCreateMutex();
@@ -127,7 +127,7 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.1.3";
+  cfg.user_agent = "MetroSlashOS/2.2.0";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
@@ -285,7 +285,7 @@ inline void otaTask(void* param) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = url.c_str();
-  cfg.user_agent = "MetroSlashOS/2.1.3";
+  cfg.user_agent = "MetroSlashOS/2.2.0";
   cfg.timeout_ms = 25000;
   cfg.buffer_size = 4096;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)

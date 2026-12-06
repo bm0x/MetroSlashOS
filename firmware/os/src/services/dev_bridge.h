@@ -206,9 +206,21 @@ inline String executeCommand(const String& cmdRaw) {
   } else if (cmd.startsWith("WEB ")) {
     UIShell::unlockScreen();
     String url = cmd.substring(4); url.trim();
+    WebEngine::g_proMode = false;
     UIShell::navigateTo(UIShell::Page::WEB_BROWSER);
     WebEngine::openUrl(url);
     return "OK:WEB:" + url;
+  } else if (cmd.startsWith("PRO ")) {
+    UIShell::unlockScreen();
+    String url = cmd.substring(4); url.trim();
+    WebEngine::g_proMode = true;
+    UIShell::navigateTo(UIShell::Page::WEB_BROWSER);
+    WebEngine::proOpenUrl(url);
+    return "OK:PRO:" + url;
+  } else if (cmd.startsWith("JS ")) {
+    String code = cmd.substring(3); code.trim();
+    WebEngine::runJsEvent(code);
+    return "OK:JS";
   } else if (cmd == "BACK") {
     UIShell::unlockScreen();
     UIShell::navigateBack();
@@ -253,6 +265,112 @@ inline void pollSerial() {
       g_serialLine += c;
     }
   }
+}
+
+inline String buildDashboardHtml() {
+  return F(R"HTML(<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MetroSlashOS · DevBridge Dashboard</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080808;color:#f2f2f2;font-family:ui-monospace,Consolas,monospace;padding:14px}
+.top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #242424;padding-bottom:10px;margin-bottom:14px;flex-wrap:wrap;gap:8px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#d71921;margin-right:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.stat{background:#121212;border:1px solid #252525;border-radius:4px;padding:10px}
+.stat .k{font-size:11px;color:#888;text-transform:uppercase}.stat .v{font-size:18px;font-weight:700;margin-top:4px;color:#fff}
+.red{color:#d71921!important}.ok{color:#2ed573!important}
+.main{display:grid;grid-template-columns:1.35fr 1fr;gap:14px}@media(max-width:900px){.main{grid-template-columns:1fr}}
+.card{background:#111;border:1px solid #242424;border-radius:4px;padding:12px}
+.tag{font-size:11px;color:#d71921;letter-spacing:1.2px;margin-bottom:8px;text-transform:uppercase}
+#scr{width:100%;height:auto;border:1px solid #2c2c2c;border-radius:3px;background:#000;display:block}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+button,a.b{background:#1d1d1d;color:#eee;border:1px solid #333;padding:8px 11px;border-radius:3px;cursor:pointer;font:inherit;font-size:12px;text-decoration:none}
+button:hover,a.b:hover{border-color:#d71921}button.pri{background:#d71921;border-color:#d71921;color:#fff;font-weight:700}
+input{width:100%;padding:8px;background:#090909;color:#fff;border:1px solid #333;border-radius:3px;font:inherit;margin-top:6px}
+#log{margin-top:8px;font-size:12px;color:#2ed573;min-height:18px}
+</style></head><body>
+<div class="top">
+  <div><span class="dot"></span><b>METROSLASHOS</b> · DEVBRIDGE CONTROL CENTER</div>
+  <div class="btns" style="margin:0"><a class="b" href="/ytm">PUENTE TELÉFONO</a><a class="b" href="/api/telemetry" target="_blank">JSON</a></div>
+</div>
+<div class="grid">
+  <div class="stat"><div class="k">Versión / Slot</div><div class="v red" id="s_ver">...</div></div>
+  <div class="stat"><div class="k">Refresco VSYNC</div><div class="v ok" id="s_fps">...</div></div>
+  <div class="stat"><div class="k">SRAM Libre / Bloque</div><div class="v" id="s_sram">...</div></div>
+  <div class="stat"><div class="k">Octal PSRAM Libre</div><div class="v" id="s_psram">...</div></div>
+  <div class="stat"><div class="k">Wi-Fi / RSSI</div><div class="v" id="s_wifi">...</div></div>
+  <div class="stat"><div class="k">MicroSD / BLE / NTP</div><div class="v" id="s_hw">...</div></div>
+</div>
+<div class="main">
+  <div class="card">
+    <div class="tag">VISTA EN VIVO DEL FRAMEBUFFER (800x480 RGB565)</div>
+    <img id="scr" src="/api/screenshot.bmp" alt="Pantalla MetroSlashOS">
+    <div class="btns">
+      <button class="pri" onclick="snap()">ACTUALIZAR CAPTURA</button>
+      <button id="abtn" onclick="toggleAuto()">AUTO 3s: OFF</button>
+      <a class="b" href="/api/screenshot.bmp" download="metroslash_screen.bmp">DESCARGAR BMP</a>
+      <button onclick="run('SCREEN_SD')">GUARDAR EN SD</button>
+    </div>
+    <div id="ota_bar" style="margin-top:10px;font-size:12px;color:#aaa">OTA: ...</div>
+  </div>
+  <div class="card">
+    <div class="tag">NAVEGACIÓN Y CONTROL REMOTO</div>
+    <div class="btns">
+      <button class="pri" onclick="run('NAV home')">INICIO</button>
+      <button onclick="run('NAV apps')">APPS</button>
+      <button onclick="run('NAV ytm')">YT MUSIC</button>
+      <button onclick="run('NAV web')">NAVEGADOR</button>
+      <button onclick="run('NAV cal')">AGENDA</button>
+      <button onclick="run('NAV notes')">NOTAS</button>
+      <button onclick="run('NAV wifi')">WI-FI</button>
+      <button onclick="run('NAV ble')">BLE</button>
+      <button onclick="run('NAV themes')">TEMAS</button>
+      <button onclick="run('NAV sys')">SISTEMA</button>
+      <button onclick="run('BACK')">ATRÁS</button>
+    </div>
+    <div class="tag" style="margin-top:14px">ENERGÍA Y OTA GITHUB</div>
+    <div class="btns">
+      <button onclick="run('UNLOCK')">DESBLOQUEAR</button>
+      <button onclick="run('LOCK')">BLOQUEAR</button>
+      <button class="pri" onclick="run('OTA_CHECK')">BUSCAR OTA GITHUB</button>
+      <button onclick="run('REBOOT')">REINICIAR</button>
+      <button onclick="run('RECOVERY')">RECOVERY</button>
+    </div>
+    <div class="tag" style="margin-top:14px">ABRIR WEB EN METRONET v2.0 (NATIVO O MODO PRO)</div>
+    <input id="wurl" value="app://demo" placeholder="URL (ej. app://demo o https://es.m.wikipedia.org/wiki/ESP32)">
+    <div class="btns">
+      <button class="pri" onclick="run('WEB '+document.getElementById('wurl').value)">ABRIR NATIVO (HTML+JS)</button>
+      <button onclick="run('PRO '+document.getElementById('wurl').value)">ABRIR MODO PRO (CHROMIUM)</button>
+    </div>
+    <div id="log">Listo.</div>
+  </div>
+</div>
+<script>
+let autoT=null;
+async function poll(){
+  try{
+    const d=await(await fetch('/api/telemetry')).json();
+    document.getElementById('s_ver').textContent='v'+d.ver+' ('+d.slot+')';
+    document.getElementById('s_fps').textContent=d.fps+' HZ';
+    document.getElementById('s_sram').textContent=d.sram_free_kb+' / '+d.sram_max_kb+' KB';
+    document.getElementById('s_psram').textContent=(d.psram_free_kb/1024).toFixed(2)+' MB';
+    document.getElementById('s_wifi').textContent=d.ip+' ('+d.rssi+'dBm)';
+    document.getElementById('s_hw').textContent=(d.sd?'SD ':'-- ')+(d.ble?'BLE ':'-- ')+(d.ntp?'NTP':'--');
+    document.getElementById('ota_bar').textContent='OTA: '+d.ota;
+  }catch(e){}
+}
+function snap(){document.getElementById('scr').src='/api/screenshot.bmp?t='+Date.now();}
+function toggleAuto(){
+  const b=document.getElementById('abtn');
+  if(autoT){clearInterval(autoT);autoT=null;b.textContent='AUTO 3s: OFF';}
+  else{snap();autoT=setInterval(snap,3000);b.textContent='AUTO 3s: ON';}
+}
+async function run(c){
+  const r=await(await fetch('/api/dev?cmd='+encodeURIComponent(c))).text();
+  document.getElementById('log').textContent='> '+c+' => '+r;
+  setTimeout(()=>{poll();snap();},650);
+}
+poll();setInterval(poll,2500);
+</script></body></html>)HTML");
 }
 
 } // namespace DevBridge

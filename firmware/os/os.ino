@@ -79,7 +79,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.1.3 (GLITCH-FREE TLS/UI)  ");
+  Serial.println("  METROSLASHOS v2.2.0 (METRONET HÍBRIDO)    ");
   Serial.println("=============================================");
 
   // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 12MHz + MicroSD)

@@ -202,7 +202,8 @@ inline String buildPhoneHtml() {
     "<h1>PUENTE TELÉFONO · YTM · NOTIF</h1>"
     "<div class='muted'>ESP32 IP: <b>" + ip + "</b><br>"
     "Bluetooth HID: <b style='color:" + String(g_hidPhoneConnected ? "#2ed573" : "#ffa502") + "'>" + hidStatus + "</b></div>"
-    "<a class='btn' href='https://music.youtube.com' target='_blank'>ABRIR YOUTUBE MUSIC EN ESTE TELÉFONO -></a>"
+    "<div class='row'><a class='btn' href='/dev'>ABRIR DASHBOARD DEVBRIDGE (/dev) -></a></div>"
+    "<a class='btn btn2' href='https://music.youtube.com' target='_blank'>ABRIR YOUTUBE MUSIC EN ESTE TELÉFONO -></a>"
     "<div class='row'><button class='btn btn2' onclick=\"fetch('/api/lock?mode=lock')\">BLOQUEAR PANTALLA</button>"
     "<button class='btn btn2' onclick=\"fetch('/api/lock?mode=wake')\">DESPERTAR</button>"
     "<a class='btn btn2' href='/api/screenshot.bmp' target='_blank'>CAPTURA BMP</a></div>"
@@ -331,11 +332,19 @@ inline void startHttpBridgeIfReady() {
     g_http.send(200, "application/json", "{\"ok\":true}");
   });
 
+  g_http.on("/dev", HTTP_GET, []() {
+    g_http.send(200, "text/html; charset=utf-8", DevBridge::buildDashboardHtml());
+  });
+
   g_http.on("/api/telemetry", HTTP_GET, []() {
     g_http.send(200, "application/json", DevBridge::buildTelemetryJson());
   });
 
   g_http.on("/api/screenshot.bmp", HTTP_GET, []() {
+    DevBridge::streamBmpToHttp(g_http);
+  });
+
+  g_http.on("/api/screenshot", HTTP_GET, []() {
     DevBridge::streamBmpToHttp(g_http);
   });
 
