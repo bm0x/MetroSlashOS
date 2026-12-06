@@ -45,8 +45,45 @@ static int       s_bootProgress = 0;
 static bool      s_bootFinished = false;
 static bool      s_autoThemeApplied = false;
 
+// Top-bar vertical swipe gesture state (replaces MENU button!)
+static bool      s_swipeTracking = false;
+static bool      s_swipeConsumed = false;
+static int16_t   s_swipeStartY = 0;
+static volatile bool s_pendingOpenDrawer = false;
+static volatile bool s_pendingCloseDrawer = false;
+
+void handleTouchGesture(bool pressed, int16_t /*x*/, int16_t y) {
+  if (!s_bootFinished) return;
+  if (pressed) {
+    if (!s_swipeTracking) {
+      s_swipeTracking = true;
+      s_swipeConsumed = false;
+      s_swipeStartY = y;
+    } else if (!s_swipeConsumed) {
+      int16_t dy = y - s_swipeStartY;
+      // Swipe DOWN from top Status Bar (y <= 56) -> Pull open Action Drawer!
+      if (!s_actionDrawer && s_swipeStartY <= 56 && dy >= 36) {
+        s_swipeConsumed = true;
+        s_pendingOpenDrawer = true;
+      }
+      // Swipe UP inside Action Drawer -> Close Action Drawer!
+      else if (s_actionDrawer && dy <= -44) {
+        s_swipeConsumed = true;
+        s_pendingCloseDrawer = true;
+      }
+    }
+  } else {
+    s_swipeTracking = false;
+    s_swipeConsumed = false;
+  }
+}
+
 static void closeActionDrawer() {
-  if (s_actionDrawer) { lv_obj_delete(s_actionDrawer); s_actionDrawer = nullptr; }
+  if (s_actionDrawer) {
+    lv_anim_delete(s_actionDrawer, nullptr);
+    lv_obj_delete(s_actionDrawer);
+    s_actionDrawer = nullptr;
+  }
 }
 
 static void toggleActionDrawer() {
@@ -124,15 +161,15 @@ static void toggleActionDrawer() {
     [](lv_event_t*) { UIKit::rebootToRecovery(); });
 
   lv_obj_t* foot = lv_obj_create(s_actionDrawer);
-  lv_obj_set_size(foot, 756, 84);
-  lv_obj_align(foot, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_set_size(foot, 756, 72);
+  lv_obj_align(foot, LV_ALIGN_BOTTOM_MID, 0, -26);
   UIKit::styleFlatBox(foot, th.surface, th.border, 2);
-  lv_obj_set_style_pad_all(foot, 12, 0);
+  lv_obj_set_style_pad_all(foot, 10, 0);
   lv_obj_remove_flag(foot, LV_OBJ_FLAG_SCROLLABLE);
 
   char statBuf[220];
   snprintf(statBuf, sizeof(statBuf),
-           "NOTHING-METRO v1.7 // %lu FPS (VSYNC) · PSRAM: %u KB · SRAM: %u KB\n"
+           "NOTHING-METRO v1.8 // %lu FPS (VSYNC) · PSRAM: %u KB · SRAM: %u KB\n"
            "RED // IP: %s  ·  MICROSD: %s (%llu MB)",
            (unsigned long)g_osCurrentFps,
            (unsigned)(ESP.getFreePsram() / 1024),
@@ -147,7 +184,29 @@ static void toggleActionDrawer() {
   lv_obj_set_style_text_color(fl, UIKit::C(th.muted), 0);
   lv_obj_align(fl, LV_ALIGN_LEFT_MID, 4, 0);
 
-  UIKit::animateSlideIn(s_actionDrawer, 1, 100);
+  // Bottom Swipe-Up Drag Handle
+  lv_obj_t* handle = lv_btn_create(s_actionDrawer);
+  lv_obj_set_size(handle, 280, 22);
+  lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, 4);
+  lv_obj_set_style_bg_opa(handle, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(handle, 0, 0);
+  lv_obj_set_style_pad_all(handle, 0, 0);
+  lv_obj_add_event_cb(handle, [](lv_event_t*) { closeActionDrawer(); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* hPill = lv_obj_create(handle);
+  lv_obj_set_size(hPill, 64, 4);
+  lv_obj_align(hPill, LV_ALIGN_TOP_MID, 0, 2);
+  UIKit::styleFlatBox(hPill, th.accent, th.accent, 2);
+  lv_obj_remove_flag(hPill, LV_OBJ_FLAG_CLICKABLE);
+
+  lv_obj_t* hLbl = lv_label_create(handle);
+  lv_label_set_text(hLbl, "DESLIZA ARRIBA PARA CERRAR");
+  lv_obj_set_style_text_font(hLbl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(hLbl, UIKit::C(th.muted), 0);
+  lv_obj_align(hLbl, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+  // Smooth vertical pull-down animation from Status Bar!
+  UIKit::animateSlideVertical(s_actionDrawer, -40, 36, 110);
 }
 
 static void buildStatusBar() {
@@ -225,15 +284,13 @@ static void buildStatusBar() {
   lv_obj_set_style_text_font(s_sbWifi, &font_sm_12, 0);
   lv_obj_set_style_text_color(s_sbWifi, UIKit::C(th.muted), 0);
 
-  lv_obj_t* menuBtn = lv_btn_create(rightBox);
-  lv_obj_set_size(menuBtn, 62, 24);
-  UIKit::styleFlatBox(menuBtn, th.surface2, th.border, 2);
-  lv_obj_t* ml = lv_label_create(menuBtn);
-  lv_label_set_text(ml, "MENU");
-  lv_obj_set_style_text_font(ml, &font_sm_12, 0);
-  lv_obj_set_style_text_color(ml, UIKit::C(th.text), 0);
-  lv_obj_center(ml);
-  lv_obj_add_event_cb(menuBtn, [](lv_event_t*) { toggleActionDrawer(); }, LV_EVENT_CLICKED, nullptr);
+  // Subtle Nothing-style swipe-down pill cue at bottom center of status bar (no MENU button!)
+  lv_obj_t* swipeCue = lv_obj_create(s_statusBar);
+  lv_obj_set_size(swipeCue, 44, 3);
+  lv_obj_align(swipeCue, LV_ALIGN_BOTTOM_MID, 0, -1);
+  UIKit::styleFlatBox(swipeCue, th.border, th.border, 2);
+  lv_obj_remove_flag(swipeCue, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(swipeCue, LV_OBJ_FLAG_SCROLLABLE);
 }
 
 static void buildBootScreen() {
@@ -244,7 +301,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "NOTHING // METRO OS v1.7  ·  VSYNC DUAL-FB · MODULAR");
+  lv_label_set_text(topTag, "NOTHING // METRO OS v1.8  ·  VSYNC · QR YTM · SWIPE UI");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
@@ -277,7 +334,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO MOTOR ANTI-TEARING v1.7...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO MOTOR METRO v1.8...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, UIKit::C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -325,9 +382,9 @@ void navigateTo(Page page, SettingsTab tab) {
     s_activeApp->onCreate(s_content, tab);
   }
 
-  // 3. Play smooth Metro slide transition between apps!
+  // 3. Play lightweight, zero-stutter Metro entrance choreography!
   if (shouldAnimate) {
-    UIKit::animateSlideIn(s_content, slideDir, 110);
+    UIKit::animateMetroEntrance(s_content, slideDir);
   }
 }
 
@@ -381,10 +438,10 @@ void tick() {
         lv_label_set_text(s_bootPctLbl, pb);
       }
       if (s_bootStepLbl) {
-        if (s_bootProgress < 25)      lv_label_set_text(s_bootStepLbl, "HAL // DUAL-FB VSYNC @ 14MHZ · CACHE OK");
+        if (s_bootProgress < 25)      lv_label_set_text(s_bootStepLbl, "HAL // DUAL-FB VSYNC @ 16MHZ · DIRTY SYNC");
         else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 HOT-PLUG ACTIVO" : "STORAGE // CMD0 HOT-PLUG SD LISTO");
-        else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "APPS // CARGANDO GESTOR MODULAR IAPP");
-        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "NET // WI-FI · BLE 5.0 · METRONET v1.7");
+        else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "MEDIA // BLE HID REMOTE + QR YTM BRIDGE");
+        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "NET // WI-FI · BLE 5.0 · METRONET v1.8");
         else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METRO START SCREEN");
       }
       if (s_bootProgress >= 100) {
@@ -394,6 +451,16 @@ void tick() {
       }
     }
     return;
+  }
+
+  // 1b. Handle Top-Bar Swipe-Down / Drawer Swipe-Up gestures safely on LVGL thread
+  if (s_pendingOpenDrawer) {
+    s_pendingOpenDrawer = false;
+    if (!s_actionDrawer) toggleActionDrawer();
+  }
+  if (s_pendingCloseDrawer) {
+    s_pendingCloseDrawer = false;
+    closeActionDrawer();
   }
 
   // 2. Real-time MicroSD Hot-Plug Event Handler (reloads SD data without reboot!)

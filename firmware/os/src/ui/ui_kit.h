@@ -33,8 +33,10 @@ lv_obj_t* createModalContainer(int height, bool alignTop = true);
 void showToast(const char* text, uint32_t durationMs = 2800);
 void tickToast();
 
-// Smooth Metro slide transition animation (dir: +1 = open from right, -1 = return from left)
-void animateSlideIn(lv_obj_t* target, int dir = 1, uint32_t durationMs = 170);
+// Lightweight, silky-smooth Metro transition choreography (zero full-screen overdraw!)
+void animateMetroEntrance(lv_obj_t* container, int dir = 1);
+void animateSlideIn(lv_obj_t* target, int dir = 1, uint32_t durationMs = 110);
+void animateSlideVertical(lv_obj_t* target, int32_t fromY, int32_t toY, uint32_t durationMs = 120);
 
 // Shared time formatter
 void getFormattedTime(char* timeBuf, size_t tLen, char* dateBuf, size_t dLen, struct tm* outTm = nullptr);

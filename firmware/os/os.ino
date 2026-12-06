@@ -10,6 +10,7 @@
 #include "src/core/theme_engine.h"
 #include "src/core/pim_storage.h"
 #include "src/services/net_services.h"
+#include "src/services/ytm_bridge.h"
 #include "src/services/web_engine.h"
 #include "src/ui/ui_shell.h"
 
@@ -38,7 +39,10 @@ static uint32_t lvglTickCb() {
 // LVGL draws all dirty areas directly into the hidden back-buffer (fb0 or fb1).
 // Only when the entire frame is complete (flush_is_last) do we flush CPU D-Cache,
 // atomically flip the hardware RGB DMA pointer (zero memcpy!), and wait for VSYNC.
-static void lvglFlushCb(lv_display_t* disp, const lv_area_t* /*area*/, uint8_t* px_map) {
+static void lvglFlushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
+  if (area) {
+    rgb_antitear_mark_dirty(&BoardHAL::g_state.antitear, area->y1, area->y2);
+  }
   if (lv_display_flush_is_last(disp)) {
     rgb_antitear_commit_frame(&BoardHAL::g_state.antitear, px_map);
     g_osRenderFrames++;
@@ -63,6 +67,7 @@ static void lvglTouchReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
     } else {
       lastPressed = false;
     }
+    UIShell::handleTouchGesture(lastPressed, lastX, lastY);
   }
 
   data->state = lastPressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
@@ -74,12 +79,12 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println(" NOTHING // METRO OS v1.7 (VSYNC DUAL-FB)   ");
+  Serial.println(" NOTHING // METRO OS v1.8 (VSYNC · QR · HID)");
   Serial.println("=============================================");
 
-  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 14MHz + MicroSD)
+  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 16MHz + MicroSD)
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(2, 14000000);
+  BoardHAL::initRGBDisplay(2, 16000000);
   BoardHAL::initSDCard();
   BoardHAL::startSDHotplugMonitor();
 
@@ -112,8 +117,9 @@ void setup() {
   UIShell::init();
   lv_timer_handler();
 
-  // 5. Initialize Wi-Fi + BLE 5.0 LE services
+  // 5. Initialize Wi-Fi + BLE 5.0 LE services + BLE HID Media Remote
   NetServices::init();
+  YtmBridge::initBleHid();
 
   Serial.printf("[OS] Ready! Free Internal SRAM: %u KB, Free PSRAM: %u KB\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
@@ -125,6 +131,7 @@ void loop() {
   static uint32_t lastFrameCount = 0;
 
   NetServices::pollWifi();
+  YtmBridge::poll();
   UIShell::tick();
 
   uint32_t sleepMs = lv_timer_handler();

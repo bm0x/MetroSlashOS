@@ -1,0 +1,240 @@
+#pragma once
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <BLE.h>
+#include <hid/HIDTypes.h>
+#include "net_services.h"
+
+// ============================================================================
+// YOUTUBE MUSIC PHONE BRIDGE — BLE 5.0 HID MEDIA REMOTE + QR HTTP COMPANION
+// ============================================================================
+// 1. BLE HID Consumer Control (Usage Page 0x0C):
+//    Pair your Android/iPhone once with "Nothing-Metro-S3" in Bluetooth settings.
+//    Every Play/Pause, Next, Prev, Vol+, Vol-, Mute tap on the ESP32-S3 sends a
+//    native OS media keypress directly to YouTube Music on your phone!
+// 2. Embedded Wi-Fi HTTP Phone Bridge (http://<ESP32_IP>/ytm):
+//    Scan the live QR code on the ESP32-S3 screen to pair your phone, open
+//    YouTube Music in 1 tap, and push live track title/artist metadata!
+// ============================================================================
+
+namespace YtmBridge {
+
+static constexpr uint8_t HID_REPORT_ID_MEDIA = 1;
+static constexpr uint8_t MEDIA_VOL_UP     = (1 << 0);
+static constexpr uint8_t MEDIA_VOL_DOWN   = (1 << 1);
+static constexpr uint8_t MEDIA_MUTE       = (1 << 2);
+static constexpr uint8_t MEDIA_PLAY_PAUSE = (1 << 3);
+static constexpr uint8_t MEDIA_NEXT_TRACK = (1 << 4);
+static constexpr uint8_t MEDIA_PREV_TRACK = (1 << 5);
+
+static const uint8_t kMediaReportMap[] = {
+  USAGE_PAGE(1),      0x0C, // Consumer
+  USAGE(1),           0x01, // Consumer Control
+  COLLECTION(1),      0x01, // Application
+  REPORT_ID(1),       HID_REPORT_ID_MEDIA,
+  LOGICAL_MINIMUM(1), 0x00,
+  LOGICAL_MAXIMUM(1), 0x01,
+  REPORT_SIZE(1),     0x01,
+  REPORT_COUNT(1),    0x06,
+  USAGE(1),           0xE9, // Volume Up
+  USAGE(1),           0xEA, // Volume Down
+  USAGE(1),           0xE2, // Mute
+  USAGE(1),           0xCD, // Play/Pause
+  USAGE(1),           0xB5, // Scan Next Track
+  USAGE(1),           0xB6, // Scan Previous Track
+  HIDINPUT(1),        0x02, // Data, Variable, Absolute
+  REPORT_SIZE(1),     0x02,
+  REPORT_COUNT(1),    0x01,
+  HIDINPUT(1),        0x01, // Constant padding
+  END_COLLECTION(0)
+};
+
+inline bool g_hidReady = false;
+inline volatile bool g_hidPhoneConnected = false;
+inline String g_hidPeerAddr = "";
+inline BLECharacteristic g_mediaChar;
+
+inline bool g_httpStarted = false;
+inline bool g_phoneWebPaired = false;
+inline String g_lastCmd = "none";
+inline uint32_t g_cmdSeq = 0;
+inline WebServer g_http(80);
+
+inline void initBleHid() {
+  if (g_hidReady || !NetServices::g_bleInitialized) return;
+
+  BLESecurity sec = BLE.getSecurity();
+  sec.setIOCapability(BLEIOCapability::NoInputNoOutput);
+  sec.setAuthenticationMode(true, false, true); // Bonding + LE Secure Connections
+
+  BLEServer server = BLE.createServer();
+  if (!server) return;
+
+  server.onConnect([](BLEServer, const BLEConnInfo& conn) {
+    g_hidPhoneConnected = true;
+    g_hidPeerAddr = conn.getAddress().toString().c_str();
+    NetServices::g_ytm.companionConnected = true;
+    NetServices::g_ytmDirty = true;
+    Serial.printf("[YTM-HID] Phone connected: %s\n", g_hidPeerAddr.c_str());
+  });
+  server.onDisconnect([](BLEServer, const BLEConnInfo&, uint8_t) {
+    g_hidPhoneConnected = false;
+    g_hidPeerAddr = "";
+    NetServices::g_ytm.companionConnected = g_phoneWebPaired;
+    NetServices::g_ytmDirty = true;
+    BLE.startAdvertising();
+    Serial.println("[YTM-HID] Phone disconnected -> re-advertising");
+  });
+
+  BLEHIDDevice hid(server);
+  hid.manufacturer("Nothing-Metro");
+  hid.pnp(0x02, 0x05AC, 0x820A, 0x0108);
+  hid.hidInfo(0x00, 0x01);
+  hid.reportMap(kMediaReportMap, sizeof(kMediaReportMap));
+  hid.setBatteryLevel(100);
+  g_mediaChar = hid.inputReport(HID_REPORT_ID_MEDIA);
+
+  server.start();
+
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.setAppearance(BLE_APPEARANCE_HID_GENERIC);
+  adv.setScanResponse(true);
+  adv.start();
+
+  g_hidReady = true;
+  Serial.println("[YTM-HID] BLE Consumer Control Media Remote advertising as 'Nothing-Metro-S3'");
+}
+
+inline void sendMediaKey(uint8_t bitMask, const char* cmdName) {
+  g_lastCmd = cmdName;
+  g_cmdSeq++;
+  if (g_hidReady && g_hidPhoneConnected && g_mediaChar) {
+    uint8_t press = bitMask;
+    uint8_t release = 0x00;
+    g_mediaChar.setValue(&press, 1);
+    g_mediaChar.notify();
+    delay(28);
+    g_mediaChar.setValue(&release, 1);
+    g_mediaChar.notify();
+  }
+}
+
+inline String getPairingUrl() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return "http://" + WiFi.localIP().toString() + "/ytm";
+  }
+  return "NOTHING-METRO-S3://PAIR-BLE";
+}
+
+inline String buildPhoneHtml() {
+  String ip = WiFi.localIP().toString();
+  String hidStatus = g_hidPhoneConnected ? "CONECTADO (CONTROL DIRECTO ACTIVO)" : "NO VINCULADO AÚN";
+  String html =
+    "<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>Nothing-Metro · YTM Bridge</title>"
+    "<style>"
+    "body{margin:0;background:#000;color:#f5f5f5;font-family:system-ui,sans-serif;padding:18px}"
+    ".card{background:#121212;border:1px solid #2b2b2b;padding:16px;margin-bottom:14px}"
+    ".tag{color:#d71921;font-size:12px;letter-spacing:1px;font-weight:700}"
+    "h1{margin:6px 0 10px;font-size:22px;letter-spacing:1px}"
+    "input{width:100%;box-sizing:border-box;background:#000;color:#fff;border:1px solid #3a3a3a;padding:10px;margin:6px 0 10px;font-size:15px}"
+    ".btn{display:block;width:100%;background:#d71921;color:#fff;border:0;padding:13px;font-size:15px;font-weight:700;text-align:center;text-decoration:none;cursor:pointer;margin-top:8px}"
+    ".btn2{background:#1f1f1f;border:1px solid #3a3a3a}"
+    ".row{display:flex;gap:8px}.row button{flex:1}"
+    ".muted{color:#9a9a9a;font-size:13px;line-height:1.45}"
+    "</style></head><body>"
+    "<div class='card'><div class='tag'>NOTHING // METRO OS v1.8</div>"
+    "<h1>PUENTE YOUTUBE MUSIC</h1>"
+    "<div class='muted'>ESP32 IP: <b>" + ip + "</b><br>"
+    "Bluetooth HID: <b style='color:" + String(g_hidPhoneConnected ? "#2ed573" : "#ffa502") + "'>" + hidStatus + "</b></div>"
+    "<a class='btn' href='https://music.youtube.com' target='_blank'>ABRIR YOUTUBE MUSIC EN ESTE TELÉFONO -></a>"
+    "</div>"
+    "<div class='card'><div class='tag'>PASO 1 · CONTROL DIRECTO (SIN APPS)</div>"
+    "<p class='muted'>Abre <b>Ajustes &gt; Bluetooth</b> en tu teléfono y vincula <b>Nothing-Metro-S3</b>. "
+    "Desde ese momento los botones Play/Pausa, Siguiente, Anterior y Volumen del ESP32 controlarán YouTube Music en tiempo real.</p></div>"
+    "<div class='card'><div class='tag'>PASO 2 · SINCRONIZAR PISTA EN PANTALLA</div>"
+    "<form action='/api/meta' method='POST'>"
+    "<input name='title' placeholder='Título de la canción' value='" + NetServices::g_ytm.title + "'>"
+    "<input name='artist' placeholder='Artista' value='" + NetServices::g_ytm.artist + "'>"
+    "<input name='album' placeholder='Álbum / Playlist' value='" + NetServices::g_ytm.album + "'>"
+    "<button class='btn' type='submit'>ENVIAR METADATOS AL ESP32</button>"
+    "</form></div>"
+    "<div class='card'><div class='tag'>CONTROL RÁPIDO BIDIRECCIONAL</div><div class='row'>"
+    "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=prev')\">|&lt; ANT</button>"
+    "<button class='btn' onclick=\"fetch('/api/cmd?c=toggle')\">PLAY / PAUSA</button>"
+    "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=next')\">SIG &gt;|</button>"
+    "</div></div></body></html>";
+  return html;
+}
+
+inline void startHttpBridgeIfReady() {
+  if (g_httpStarted || WiFi.status() != WL_CONNECTED) return;
+
+  g_http.on("/", HTTP_GET, []() {
+    g_phoneWebPaired = true;
+    NetServices::g_ytm.companionConnected = true;
+    NetServices::g_ytmDirty = true;
+    g_http.send(200, "text/html; charset=utf-8", buildPhoneHtml());
+  });
+
+  g_http.on("/ytm", HTTP_GET, []() {
+    g_phoneWebPaired = true;
+    NetServices::g_ytm.companionConnected = true;
+    NetServices::g_ytmDirty = true;
+    g_http.send(200, "text/html; charset=utf-8", buildPhoneHtml());
+  });
+
+  g_http.on("/api/meta", HTTP_POST, []() {
+    g_phoneWebPaired = true;
+    if (g_http.hasArg("title") && g_http.arg("title").length() > 0)  NetServices::g_ytm.title = g_http.arg("title");
+    if (g_http.hasArg("artist") && g_http.arg("artist").length() > 0) NetServices::g_ytm.artist = g_http.arg("artist");
+    if (g_http.hasArg("album") && g_http.arg("album").length() > 0)  NetServices::g_ytm.album = g_http.arg("album");
+    NetServices::g_ytm.playing = true;
+    NetServices::g_ytm.progressPct = 5;
+    NetServices::g_ytm.companionConnected = true;
+    NetServices::g_ytmDirty = true;
+    g_http.sendHeader("Location", "/ytm");
+    g_http.send(303, "text/plain", "OK");
+  });
+
+  g_http.on("/api/cmd", HTTP_GET, []() {
+    String c = g_http.arg("c");
+    if (c == "toggle") {
+      NetServices::g_ytm.playing = !NetServices::g_ytm.playing;
+      sendMediaKey(MEDIA_PLAY_PAUSE, NetServices::g_ytm.playing ? "play" : "pause");
+    } else if (c == "next") {
+      sendMediaKey(MEDIA_NEXT_TRACK, "next");
+    } else if (c == "prev") {
+      sendMediaKey(MEDIA_PREV_TRACK, "prev");
+    }
+    NetServices::g_ytmDirty = true;
+    g_http.send(200, "application/json", "{\"ok\":true}");
+  });
+
+  g_http.on("/api/state", HTTP_GET, []() {
+    String j = "{\"playing\":" + String(NetServices::g_ytm.playing ? "true" : "false") +
+               ",\"hid\":" + String(g_hidPhoneConnected ? "true" : "false") +
+               ",\"cmd\":\"" + g_lastCmd + "\",\"seq\":" + String(g_cmdSeq) + "}";
+    g_http.send(200, "application/json", j);
+  });
+
+  g_http.begin();
+  g_httpStarted = true;
+  Serial.printf("[YTM-HTTP] Phone QR Bridge live at %s\n", getPairingUrl().c_str());
+}
+
+inline void poll() {
+  if (!g_hidReady && NetServices::g_bleInitialized) {
+    initBleHid();
+  }
+  if (!g_httpStarted && WiFi.status() == WL_CONNECTED) {
+    startHttpBridgeIfReady();
+  }
+  if (g_httpStarted) {
+    g_http.handleClient();
+  }
+}
+
+} // namespace YtmBridge

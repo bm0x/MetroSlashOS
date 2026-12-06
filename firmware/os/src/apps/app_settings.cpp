@@ -106,6 +106,9 @@ class SettingsApp : public IApp {
   lv_obj_t* m_wifiStatusLbl = nullptr;
   lv_obj_t* m_bleListBox = nullptr;
   lv_obj_t* m_bleStatusLbl = nullptr;
+  uint32_t  m_deferredScanAt = 0;
+  bool      m_needWifiAutoScan = false;
+  bool      m_needBleAutoScan = false;
 
   void refreshWifiList() {
     if (!m_wifiListBox || m_tab != UIShell::SettingsTab::WIFI) return;
@@ -296,7 +299,10 @@ class SettingsApp : public IApp {
       lv_obj_set_flex_flow(m_wifiListBox, LV_FLEX_FLOW_COLUMN);
       lv_obj_set_style_pad_row(m_wifiListBox, 8, 0);
 
-      if (NetServices::g_wifiList.empty() && NetServices::g_wifiEnabled) NetServices::startWifiScan();
+      if (NetServices::g_wifiList.empty() && NetServices::g_wifiEnabled) {
+        m_needWifiAutoScan = true;
+        m_deferredScanAt = millis() + 180;
+      }
       refreshWifiList();
 
     } else if (m_tab == UIShell::SettingsTab::BLUETOOTH) {
@@ -359,7 +365,8 @@ class SettingsApp : public IApp {
       lv_obj_set_style_pad_row(m_bleListBox, 8, 0);
 
       if (g_cfg.bleEnabled && !NetServices::g_bleScanning && !NetServices::g_bleConnecting) {
-        NetServices::startBleScan(false);
+        m_needBleAutoScan = true;
+        m_deferredScanAt = millis() + 180;
       }
       refreshBleList();
 
@@ -590,8 +597,8 @@ class SettingsApp : public IApp {
       const esp_partition_t* running = esp_ota_get_running_partition();
       char info[480];
       snprintf(info, sizeof(info),
-        "OS       : NOTHING // METRO OS v1.7 (VSYNC DUAL-FB · %lu FPS)\n"
-        "HARDWARE : WAVESHARE ESP32-S3-TOUCH-LCD-7 (800x480 @ 14MHz)\n"
+        "OS       : NOTHING // METRO OS v1.8 (VSYNC DUAL-FB · %lu FPS)\n"
+        "HARDWARE : WAVESHARE ESP32-S3-TOUCH-LCD-7 (800x480 @ 16MHz)\n"
         "CPU      : XTENSA LX7 DUAL-CORE @ %lu MHZ (-O2 + SRAM)\n"
         "MEMORIA  : PSRAM %u / %u KB  ·  HEAP %u KB\n"
         "FLASH    : %u MB (ACTIVA: %s · DUAL OTA A/B)\n"
@@ -661,6 +668,9 @@ public:
 
   void onCreate(lv_obj_t* parent, UIShell::SettingsTab tab) override {
     m_tab = tab;
+    m_needWifiAutoScan = false;
+    m_needBleAutoScan = false;
+    m_deferredScanAt = 0;
     const auto& th = ThemeEngine::current();
 
     // Left Metro Sidebar (216px)
@@ -743,6 +753,11 @@ public:
   }
 
   void onTick() override {
+    // Run deferred Wi-Fi/BLE scans AFTER the transition finishes so opening Settings is instant!
+    if ((m_needWifiAutoScan || m_needBleAutoScan) && millis() >= m_deferredScanAt) {
+      if (m_needWifiAutoScan) { m_needWifiAutoScan = false; NetServices::startWifiScan(); }
+      if (m_needBleAutoScan)  { m_needBleAutoScan  = false; NetServices::startBleScan(false); }
+    }
     if (NetServices::g_wifiListDirty) {
       NetServices::g_wifiListDirty = false;
       refreshWifiList();

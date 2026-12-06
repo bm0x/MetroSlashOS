@@ -16,9 +16,17 @@ typedef struct {
   uint32_t  h_res;
   uint32_t  v_res;
   size_t    fb_bytes;
+  int32_t   dirty_y1;
+  int32_t   dirty_y2;
   volatile uint32_t vsync_count;
   volatile uint32_t swap_count;
 } rgb_antitear_t;
+
+/**
+ * Records a dirty vertical range [y1..y2] drawn by LVGL during the current frame
+ * so esp_cache_msync() flushes ONLY the touched scanlines instead of all 768 KB.
+ */
+void rgb_antitear_mark_dirty(rgb_antitear_t* ctx, int32_t y1, int32_t y2);
 
 /**
  * Attaches IRAM_ATTR hardware VSYNC / frame_buf_complete ISR callbacks to a

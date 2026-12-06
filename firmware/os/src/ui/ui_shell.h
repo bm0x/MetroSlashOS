@@ -25,6 +25,7 @@ enum class SettingsTab : uint8_t {
 
 void init();
 void tick(); // Called periodically from LVGL task / loop
+void handleTouchGesture(bool pressed, int16_t x, int16_t y); // Top-bar swipe-down / drawer swipe-up
 void navigateTo(Page page, SettingsTab tab = SettingsTab::WIFI);
 void applyThemeAndRefresh();
 
