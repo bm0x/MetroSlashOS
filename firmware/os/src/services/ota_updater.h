@@ -24,7 +24,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "2.5.1";
+static constexpr const char* CURRENT_VERSION     = "2.5.2";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -41,10 +41,83 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.5.1 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.5.2 · Toca 'BUSCAR OTA'";
+
+// Full-Screen Recovery-Style OTA Progress Console State (v2.5.2)
+inline volatile bool   g_consoleVisible  = false;
+inline volatile bool   g_consoleCanClose = false;
+inline volatile bool   g_consoleDirty    = false;
+inline volatile int    g_consolePct      = 0;
+inline volatile size_t g_consoleBytes    = 0;
+inline volatile size_t g_consoleTotal    = 0;
+inline String g_consoleTitle = "OTA WI-FI FLASHER";
+inline String g_consoleStep  = "INICIANDO...";
+inline String g_consoleLogs[6];
+inline int    g_consoleLogCount = 0;
 
 inline void ensureMutex() {
   if (!g_statusMutex) g_statusMutex = xSemaphoreCreateMutex();
+}
+
+inline void consoleReset(const char* title) {
+  ensureMutex();
+  if (xSemaphoreTake(g_statusMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    g_consoleTitle = title ? title : "OTA WI-FI FLASHER";
+    g_consoleStep = "CONECTANDO CON SERVIDOR GITHUB...";
+    g_consolePct = 0;
+    g_consoleBytes = 0;
+    g_consoleTotal = 0;
+    g_consoleLogCount = 0;
+    for (int i = 0; i < 6; i++) g_consoleLogs[i] = "";
+    g_consoleCanClose = false;
+    g_consoleVisible = true;
+    g_consoleDirty = true;
+    xSemaphoreGive(g_statusMutex);
+  }
+}
+
+inline void consoleLog(const char* tag, const String& msg) {
+  ensureMutex();
+  if (xSemaphoreTake(g_statusMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    String line = "[" + String(tag) + "] " + msg;
+    if (g_consoleLogCount < 6) {
+      g_consoleLogs[g_consoleLogCount++] = line;
+    } else {
+      for (int i = 0; i < 5; i++) g_consoleLogs[i] = g_consoleLogs[i + 1];
+      g_consoleLogs[5] = line;
+    }
+    g_consoleDirty = true;
+    xSemaphoreGive(g_statusMutex);
+  }
+}
+
+inline void consoleProgress(int pct, size_t bytes, size_t total, const char* step) {
+  ensureMutex();
+  if (xSemaphoreTake(g_statusMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    g_consolePct = constrain(pct, 0, 100);
+    g_consoleBytes = bytes;
+    g_consoleTotal = total;
+    if (step) g_consoleStep = step;
+    g_consoleDirty = true;
+    xSemaphoreGive(g_statusMutex);
+  }
+}
+
+inline void consoleFinishError(const String& errMsg) {
+  consoleLog("ERR", errMsg);
+  ensureMutex();
+  if (xSemaphoreTake(g_statusMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    g_consoleStep = "ABORTADO SIN TOCAR FLASH · TOCA VOLVER";
+    g_consoleCanClose = true;
+    g_consoleDirty = true;
+    xSemaphoreGive(g_statusMutex);
+  }
+}
+
+inline void consoleClose() {
+  g_consoleVisible = false;
+  g_consoleCanClose = false;
+  g_consoleDirty = true;
 }
 
 inline String getStatusText() {
@@ -196,18 +269,17 @@ inline void checkForUpdate() {
   }
 }
 
-struct OtaStreamCtx {
-  const esp_partition_t* target = nullptr;
-  esp_ota_handle_t handle = 0;
-  bool started = false;
-  bool failed = false;
-  size_t written = 0;
-  int lastLoggedPct = -1;
-  int64_t contentLen = 0;
+struct OtaStageCtx {
+  uint8_t* psramBuf = nullptr;
+  size_t   cap = 0;
+  size_t   received = 0;
+  int64_t  contentLen = 0;
+  int      lastUiPct = -1;
+  bool     failed = false;
 };
 
-static esp_err_t otaHttpEventHandler(esp_http_client_event_t* evt) {
-  OtaStreamCtx* ctx = (OtaStreamCtx*)evt->user_data;
+static esp_err_t otaStageHttpHandler(esp_http_client_event_t* evt) {
+  OtaStageCtx* ctx = (OtaStageCtx*)evt->user_data;
   if (!ctx || ctx->failed) return ESP_FAIL;
 
   if (evt->event_id == HTTP_EVENT_ERROR && evt->data) {
@@ -216,42 +288,33 @@ static esp_err_t otaHttpEventHandler(esp_http_client_event_t* evt) {
     g_lastTlsStackErr = (int)errH->esp_tls_error_code;
   } else if (evt->event_id == HTTP_EVENT_REDIRECT) {
     ctx->contentLen = 0;
+    ctx->received = 0;
+    ctx->lastUiPct = -1;
   } else if (evt->event_id == HTTP_EVENT_ON_HEADER) {
     if (strcasecmp(evt->header_key, "Content-Length") == 0 && evt->header_value) {
       ctx->contentLen = atoll(evt->header_value);
     }
   } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data && evt->data_len > 0) {
-    int statusCode = esp_http_client_get_status_code(evt->client);
-    if (statusCode != 200) return ESP_OK;
-
-    const uint8_t* bytes = (const uint8_t*)evt->data;
-    if (!ctx->started) {
-      if (bytes[0] != 0xE9) {
-        Serial.printf("[OTA] Invalid ESP32 header byte: 0x%02X\n", bytes[0]);
-        ctx->failed = true;
-        return ESP_FAIL;
-      }
-      // Sequential erase avoids 2.5s Flash lock & watchdog stalls during TCP streaming!
-      if (esp_ota_begin(ctx->target, OTA_WITH_SEQUENTIAL_WRITES, &ctx->handle) != ESP_OK) {
-        Serial.println("[OTA] esp_ota_begin failed");
-        ctx->failed = true;
-        return ESP_FAIL;
-      }
-      ctx->started = true;
-    }
-
-    if (esp_ota_write(ctx->handle, bytes, evt->data_len) != ESP_OK) {
-      Serial.println("[OTA] esp_ota_write failed");
+    if (esp_http_client_get_status_code(evt->client) != 200) return ESP_OK;
+    if (ctx->received + evt->data_len > ctx->cap) {
       ctx->failed = true;
       return ESP_FAIL;
     }
+    memcpy(ctx->psramBuf + ctx->received, evt->data, evt->data_len);
+    ctx->received += evt->data_len;
 
-    ctx->written += evt->data_len;
-    if (ctx->contentLen > 0) {
-      int pct = (int)((ctx->written * 100ULL) / (size_t)ctx->contentLen);
-      if (pct != ctx->lastLoggedPct && (pct % 10 == 0 || pct == 100)) {
-        ctx->lastLoggedPct = pct;
-        Serial.printf("[OTA] %d%% (%u / %lld bytes)\n", pct, (unsigned)ctx->written, (long long)ctx->contentLen);
+    // Live 0%..85% download percentage on Full-Screen OTA Console (zero Flash writes yet!)
+    int pct = (ctx->contentLen > 0)
+                ? (int)((ctx->received * 85ULL) / (size_t)ctx->contentLen)
+                : min(84, (int)(ctx->received / 28000));
+    if (pct != ctx->lastUiPct) {
+      ctx->lastUiPct = pct;
+      consoleProgress(pct, ctx->received,
+                      ctx->contentLen > 0 ? (size_t)ctx->contentLen : 0,
+                      "DESCARGANDO IMAGEN A PSRAM (FLASH INTACTA)...");
+      if (pct % 15 == 0) {
+        Serial.printf("[OTA] Stage %d%% (%u / %lld bytes)\n",
+                      pct, (unsigned)ctx->received, (long long)ctx->contentLen);
       }
     }
   }
@@ -280,32 +343,42 @@ inline void otaTask(void* param) {
 
   NetServices::stopBleScan();
   ensureReasonableEpochForTls();
-  setStatus("Instalando OTA en " + String(target->label) + " (pantalla se apaga ~25s)...", 10);
-  vTaskDelay(pdMS_TO_TICKS(1400));
+  consoleReset("OTA WI-FI FLASHER");
+  consoleLog("SYS", "DESTINO: " + String(target->label) + " (SLOT ALTERNO A/B)");
+  consoleLog("NET", "CONECTANDO CON GITHUB RELEASES (HTTPS)...");
+  consoleProgress(2, 0, 0, "RESERVANDO BUFFER ATOMICO EN OCTAL PSRAM...");
 
-  // Handshake with Core 1 (LVGL loopTask) so it stops flushing BEFORE RGB panel teardown!
-  g_uiSuspendedAck = false;
-  g_suspendUi = true;
-  uint32_t waitT0 = millis();
-  while (!g_uiSuspendedAck && (millis() - waitT0) < 1000) {
-    vTaskDelay(pdMS_TO_TICKS(10));
+  // Stage full OS binary (~2.3 MB) inside Octal PSRAM first so live 0%..92% UI runs glitch-free!
+  size_t freePsram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  size_t stageCap = min((size_t)(3200UL * 1024UL), (freePsram > 256 * 1024) ? (freePsram - 128 * 1024) : 0);
+  uint8_t* stageBuf = (stageCap >= 2600UL * 1024UL)
+                        ? (uint8_t*)heap_caps_malloc(stageCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+                        : nullptr;
+
+  if (!stageBuf) {
+    consoleFinishError("SIN PSRAM SUFICIENTE PARA STAGING ATOMICO");
+    setStatus("Error: sin PSRAM para OTA", 0);
+    g_running = false;
+    vTaskDelete(nullptr);
+    return;
   }
-  BoardHAL::cleanShutdownDisplay();
-  Serial.printf("[OTA] Display safely suspended. Free SRAM=%u KB, target=%s\n",
-                (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), target->label);
 
-  OtaStreamCtx ctx;
-  ctx.target = target;
+  consoleLog("MEM", "BUFFER PSRAM LISTO (" + String((unsigned)(stageCap / 1024)) + " KB)");
+  consoleProgress(5, 0, 0, "DESCARGANDO METROSLASHOS.BIN DESDE GITHUB...");
+
+  OtaStageCtx ctx;
+  ctx.psramBuf = stageBuf;
+  ctx.cap = stageCap;
 
   esp_http_client_config_t cfg = {};
   cfg.url = url.c_str();
-  cfg.user_agent = "MetroSlashOS/2.2.4";
+  cfg.user_agent = "MetroSlashOS/2.5.2";
   cfg.timeout_ms = 30000;
   cfg.buffer_size = 4096;
-  cfg.buffer_size_tx = 2048; // Plenty of room for GitHub S3 signed 302 redirect URLs
+  cfg.buffer_size_tx = 2048;
   cfg.max_redirection_count = 6;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;
-  cfg.event_handler = otaHttpEventHandler;
+  cfg.event_handler = otaStageHttpHandler;
   cfg.user_data = &ctx;
 
   esp_http_client_handle_t client = esp_http_client_init(&cfg);
@@ -317,32 +390,75 @@ inline void otaTask(void* param) {
     esp_http_client_cleanup(client);
   }
 
-  if (err == ESP_OK && statusCode == 200 && ctx.started && !ctx.failed && ctx.written > 65536) {
-    if (esp_ota_end(ctx.handle) == ESP_OK) {
-      esp_ota_set_boot_partition(target);
-      // Arm A/B Trial-Boot Rollback in NVS: new OS has 2 attempts to confirm healthy or Recovery rolls back!
-      const esp_partition_t* cur = esp_ota_get_running_partition();
-      uint8_t oldSlot = (cur && cur->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0;
-      uint8_t newSlot = (target->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0;
-      Preferences bp;
-      bp.begin("bootcfg", false);
-      bp.putUChar("prev_slot", oldSlot);
-      bp.putUChar("ota_slot", newSlot);
-      bp.putUChar("boot_ok", 0);
-      bp.putUChar("trial_left", 2);
-      bp.putUChar("boot_fails", 0);
-      bp.end();
-      Serial.printf("[OTA] SUCCESS! Wrote %u bytes to %s (trial_left=2, prev=%u). Rebooting...\n",
-                    (unsigned)ctx.written, target->label, oldSlot);
-      Serial.flush();
-      vTaskDelay(pdMS_TO_TICKS(200));
-      esp_restart();
-    }
+  bool valid = (err == ESP_OK && statusCode == 200 && !ctx.failed &&
+                ctx.received >= 131072 && stageBuf[0] == 0xE9 &&
+                (ctx.contentLen <= 0 || (int64_t)ctx.received == ctx.contentLen));
+
+  if (!valid) {
+    heap_caps_free(stageBuf);
+    char eb[104];
+    snprintf(eb, sizeof(eb), "DESCARGA FALLIDA (HTTP=%d err=0x%X %u KB)",
+             statusCode, (unsigned)err, (unsigned)(ctx.received / 1024));
+    Serial.printf("[OTA] %s\n", eb);
+    consoleFinishError(eb);
+    setStatus(eb, 0);
+    g_running = false;
+    vTaskDelete(nullptr);
+    return;
   }
 
-  if (ctx.started) esp_ota_abort(ctx.handle);
-  Serial.printf("[OTA] Aborted (err=0x%X, tls=0x%X/%d, HTTP=%d, written=%u). Rebooting...\n",
-                (unsigned)err, (unsigned)g_lastTlsEspErr, g_lastTlsStackErr, statusCode, (unsigned)ctx.written);
+  consoleProgress(90, ctx.received, ctx.received, "CABECERA 0XE9 Y TAMANO VERIFICADOS OK");
+  consoleLog("CHK", "IMAGEN VALIDA: " + String((unsigned)(ctx.received / 1024)) + " KB (0xE9 OK)");
+  consoleLog("FLS", "GRABANDO " + String(target->label) + " (~4s, NO APAGAR)...");
+  consoleProgress(94, ctx.received, ctx.received, "GRABANDO FLASH Y REINICIANDO...");
+  vTaskDelay(pdMS_TO_TICKS(1100));
+
+  // Handshake with Core 1 (LVGL loopTask) & play pure-C Boot Shutdown curtain before Flash erase!
+  g_uiSuspendedAck = false;
+  g_suspendUi = true;
+  uint32_t waitT0 = millis();
+  while (!g_uiSuspendedAck && (millis() - waitT0) < 1000) {
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  BoardHAL::cleanShutdownDisplay(true);
+
+  esp_ota_handle_t handle = 0;
+  bool writeOk = (esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle) == ESP_OK);
+  if (writeOk) {
+    size_t off = 0;
+    while (off < ctx.received) {
+      size_t chunk = min((size_t)32768, ctx.received - off);
+      if (esp_ota_write(handle, stageBuf + off, chunk) != ESP_OK) {
+        writeOk = false;
+        break;
+      }
+      off += chunk;
+    }
+  }
+  heap_caps_free(stageBuf);
+
+  if (writeOk && esp_ota_end(handle) == ESP_OK) {
+    esp_ota_set_boot_partition(target);
+    const esp_partition_t* cur = esp_ota_get_running_partition();
+    uint8_t oldSlot = (cur && cur->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0;
+    uint8_t newSlot = (target->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0;
+    Preferences bp;
+    bp.begin("bootcfg", false);
+    bp.putUChar("prev_slot", oldSlot);
+    bp.putUChar("ota_slot", newSlot);
+    bp.putUChar("boot_ok", 0);
+    bp.putUChar("trial_left", 2);
+    bp.putUChar("boot_fails", 0);
+    bp.end();
+    Serial.printf("[OTA] ATOMIC SUCCESS! Wrote %u bytes to %s (trial_left=2, prev=%u). Rebooting...\n",
+                  (unsigned)ctx.received, target->label, oldSlot);
+    Serial.flush();
+    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_restart();
+  }
+
+  if (handle) esp_ota_abort(handle);
+  Serial.println("[OTA] Flash write failed after staging. Rebooting cleanly...");
   Serial.flush();
   vTaskDelay(pdMS_TO_TICKS(200));
   esp_restart();
@@ -394,6 +510,12 @@ static esp_err_t recHttpEventHandler(esp_http_client_event_t* evt) {
     }
     memcpy(ctx->psramBuf + ctx->received, evt->data, evt->data_len);
     ctx->received += evt->data_len;
+    int pct = (ctx->contentLen > 0)
+                ? (int)((ctx->received * 85ULL) / (size_t)ctx->contentLen)
+                : min(84, (int)(ctx->received / 5500));
+    consoleProgress(pct, ctx->received,
+                    ctx->contentLen > 0 ? (size_t)ctx->contentLen : 0,
+                    "DESCARGANDO RECOVERY A PSRAM (FACTORY INTACTA)...");
   }
   return ESP_OK;
 }
@@ -424,6 +546,10 @@ inline void recoveryOtaTask(void*) {
 
   NetServices::stopBleScan();
   ensureReasonableEpochForTls();
+  consoleReset("RECOVERY OTA FLASHER");
+  consoleLog("SYS", "DESTINO: FACTORY @ 0x010000 (MODO ATOMICO PSRAM)");
+  consoleLog("NET", "DESCARGANDO METROSLASH_RECOVERY.BIN...");
+  consoleProgress(5, 0, 0, "CONECTANDO CON GITHUB RELEASES...");
   setStatus("Descargando Recovery a PSRAM (Flash intacta)...", 20);
 
   RecOtaCtx ctx;
@@ -432,7 +558,7 @@ inline void recoveryOtaTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_RECOVERY_BIN;
-  cfg.user_agent = "MetroSlashOS/2.2.4";
+  cfg.user_agent = "MetroSlashOS/2.5.2";
   cfg.timeout_ms = 30000;
   cfg.buffer_size = 4096;
   cfg.buffer_size_tx = 2048;
@@ -457,14 +583,18 @@ inline void recoveryOtaTask(void*) {
   if (!valid) {
     heap_caps_free(stageBuf);
     char eb[96];
-    snprintf(eb, sizeof(eb), "Recovery abortado sin tocar Flash (HTTP=%d %uB)", statusCode, (unsigned)ctx.received);
+    snprintf(eb, sizeof(eb), "RECOVERY ABORTADO SIN TOCAR FLASH (HTTP=%d %u KB)", statusCode, (unsigned)(ctx.received / 1024));
     Serial.printf("[REC-OTA] %s\n", eb);
+    consoleFinishError(eb);
     setStatus(eb, 0);
     g_running = false;
     vTaskDelete(nullptr);
     return;
   }
 
+  consoleProgress(92, ctx.received, ctx.received, "RECOVERY VERIFICADO! GRABANDO FACTORY (~1.5s)...");
+  consoleLog("CHK", "IMAGEN RECOVERY VALIDA (" + String((unsigned)(ctx.received / 1024)) + " KB · 0xE9 OK)");
+  consoleLog("FLS", "GRABANDO PARTICION FACTORY Y VERIFICANDO SHA-256...");
   setStatus("Imagen Recovery verificada! Grabando factory (~2s)...", 80);
   vTaskDelay(pdMS_TO_TICKS(1000));
 
@@ -472,7 +602,7 @@ inline void recoveryOtaTask(void*) {
   g_suspendUi = true;
   uint32_t waitT0 = millis();
   while (!g_uiSuspendedAck && (millis() - waitT0) < 1000) vTaskDelay(pdMS_TO_TICKS(10));
-  BoardHAL::cleanShutdownDisplay();
+  BoardHAL::cleanShutdownDisplay(true);
 
   size_t eraseLen = (ctx.received + 4095) & ~((size_t)4095);
   bool flashOk = (esp_partition_erase_range(fac, 0, eraseLen) == ESP_OK);

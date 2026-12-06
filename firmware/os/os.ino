@@ -86,7 +86,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.5.1 (45FPS · BOOT SHUTDOWN)");
+  Serial.println("  METROSLASHOS v2.5.2 (45FPS · OTA CONSOLE)  ");
   Serial.println("=============================================");
 
   // 1. Low-level C Boot Guard (RTC + NVS boot-loop detection BEFORE Display/LVGL init!)

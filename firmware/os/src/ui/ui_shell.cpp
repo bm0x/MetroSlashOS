@@ -8,6 +8,7 @@
 #include "../services/net_services.h"
 #include "../services/web_engine.h"
 #include "../services/notif_center.h"
+#include "../services/ota_updater.h"
 #include <Waveshare7HAL.h>
 
 extern volatile uint32_t g_osCurrentFps;
@@ -95,6 +96,157 @@ static lv_obj_t* s_trialOverlay = nullptr;
 static lv_obj_t* s_trialCountLbl = nullptr;
 static uint32_t  s_trialDeadlineMs = 0;
 static int       s_trialLastSec = -1;
+
+// Full-Screen Recovery-Style Live Percentage OTA Console Overlay (v2.5.2)
+static lv_obj_t* s_otaOverlay = nullptr;
+static lv_obj_t* s_otaTitleLbl = nullptr;
+static lv_obj_t* s_otaLogsLbl = nullptr;
+static lv_obj_t* s_otaPctLbl = nullptr;
+static lv_obj_t* s_otaBytesLbl = nullptr;
+static lv_obj_t* s_otaStepLbl = nullptr;
+static lv_obj_t* s_otaBar = nullptr;
+static lv_obj_t* s_otaCloseBtn = nullptr;
+
+static void syncOtaConsoleOverlay() {
+  if (!OtaUpdater::g_consoleVisible) {
+    if (s_otaOverlay) {
+      lv_obj_delete(s_otaOverlay);
+      s_otaOverlay = nullptr;
+      s_otaTitleLbl = s_otaLogsLbl = s_otaPctLbl = s_otaBytesLbl = s_otaStepLbl = s_otaBar = s_otaCloseBtn = nullptr;
+    }
+    return;
+  }
+
+  const auto& th = ThemeEngine::current();
+  if (!s_otaOverlay) {
+    UIKit::closeModalAndKeyboard();
+    s_otaOverlay = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_otaOverlay, 800, 480);
+    lv_obj_set_pos(s_otaOverlay, 0, 0);
+    UIKit::styleFlatBox(s_otaOverlay, 0x000000, 0x000000, 0);
+    lv_obj_set_style_pad_all(s_otaOverlay, 24, 0);
+    lv_obj_remove_flag(s_otaOverlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* brand = lv_label_create(s_otaOverlay);
+    lv_label_set_text(brand, "METROSLASHOS");
+    lv_obj_set_style_text_font(brand, &font_doto_28, 0);
+    lv_obj_set_style_text_color(brand, UIKit::C(0xFFFFFF), 0);
+    lv_obj_align(brand, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_otaTitleLbl = lv_label_create(s_otaOverlay);
+    lv_label_set_text(s_otaTitleLbl, "OTA WI-FI FLASHER");
+    lv_obj_set_style_text_font(s_otaTitleLbl, &font_doto_28, 0);
+    lv_obj_set_style_text_color(s_otaTitleLbl, UIKit::C(th.accent), 0);
+    lv_obj_align(s_otaTitleLbl, LV_ALIGN_TOP_RIGHT, 0, 0);
+
+    lv_obj_t* div = lv_obj_create(s_otaOverlay);
+    lv_obj_set_size(div, 752, 2);
+    lv_obj_align(div, LV_ALIGN_TOP_MID, 0, 38);
+    UIKit::styleFlatBox(div, th.accent, th.accent, 0);
+
+    // Terminal console card (matches Recovery MicroSD Flasher aesthetics!)
+    lv_obj_t* term = lv_obj_create(s_otaOverlay);
+    lv_obj_set_size(term, 752, 206);
+    lv_obj_align(term, LV_ALIGN_TOP_MID, 0, 54);
+    UIKit::styleFlatBox(term, 0x101010, 0x343434, 2);
+    lv_obj_set_style_pad_all(term, 14, 0);
+    lv_obj_remove_flag(term, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_otaLogsLbl = lv_label_create(term);
+    lv_label_set_text(s_otaLogsLbl, "[SYS] INICIANDO ACTUALIZACION WI-FI...");
+    lv_obj_set_width(s_otaLogsLbl, 720);
+    lv_obj_set_style_text_font(s_otaLogsLbl, &font_sm_14, 0);
+    lv_obj_set_style_text_color(s_otaLogsLbl, UIKit::C(0xE0E0E0), 0);
+    lv_obj_set_style_text_line_space(s_otaLogsLbl, 6, 0);
+
+    // Huge live percentage + live KB transferred
+    s_otaPctLbl = lv_label_create(s_otaOverlay);
+    lv_label_set_text(s_otaPctLbl, "0%");
+    lv_obj_set_style_text_font(s_otaPctLbl, &font_doto_48, 0);
+    lv_obj_set_style_text_color(s_otaPctLbl, UIKit::C(th.accent), 0);
+    lv_obj_align(s_otaPctLbl, LV_ALIGN_BOTTOM_LEFT, 0, -92);
+
+    s_otaBytesLbl = lv_label_create(s_otaOverlay);
+    lv_label_set_text(s_otaBytesLbl, "0 / 0 KB");
+    lv_obj_set_style_text_font(s_otaBytesLbl, &font_sm_14, 0);
+    lv_obj_set_style_text_color(s_otaBytesLbl, UIKit::C(0xAAAAAA), 0);
+    lv_obj_align(s_otaBytesLbl, LV_ALIGN_BOTTOM_RIGHT, 0, -104);
+
+    // Full-width Nothing-Red progress bar (identical to Recovery SD Flasher!)
+    s_otaBar = lv_bar_create(s_otaOverlay);
+    lv_obj_set_size(s_otaBar, 752, 22);
+    lv_obj_align(s_otaBar, LV_ALIGN_BOTTOM_MID, 0, -56);
+    lv_bar_set_range(s_otaBar, 0, 100);
+    lv_bar_set_value(s_otaBar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s_otaBar, UIKit::C(0x1C1C1C), LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_otaBar, UIKit::C(0x444444), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_otaBar, 1, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_otaBar, UIKit::C(th.accent), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_otaBar, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_otaBar, 0, LV_PART_INDICATOR);
+
+    s_otaStepLbl = lv_label_create(s_otaOverlay);
+    lv_label_set_text(s_otaStepLbl, "PREPARANDO...");
+    lv_obj_set_style_text_font(s_otaStepLbl, &font_sm_14, 0);
+    lv_obj_set_style_text_color(s_otaStepLbl, UIKit::C(0xFFFFFF), 0);
+    lv_obj_align(s_otaStepLbl, LV_ALIGN_BOTTOM_LEFT, 0, -20);
+
+    s_otaCloseBtn = lv_btn_create(s_otaOverlay);
+    lv_obj_set_size(s_otaCloseBtn, 180, 36);
+    lv_obj_align(s_otaCloseBtn, LV_ALIGN_BOTTOM_RIGHT, 0, -8);
+    UIKit::styleFlatBox(s_otaCloseBtn, th.accent, th.accent, 2);
+    lv_obj_t* cl = lv_label_create(s_otaCloseBtn);
+    lv_label_set_text(cl, "VOLVER A AJUSTES");
+    lv_obj_set_style_text_font(cl, &font_sm_12, 0);
+    lv_obj_set_style_text_color(cl, UIKit::C(0xFFFFFF), 0);
+    lv_obj_center(cl);
+    lv_obj_add_flag(s_otaCloseBtn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(s_otaCloseBtn, [](lv_event_t*) {
+      OtaUpdater::consoleClose();
+    }, LV_EVENT_CLICKED, nullptr);
+  }
+
+  if (!OtaUpdater::g_consoleDirty) return;
+  OtaUpdater::g_consoleDirty = false;
+
+  String title, step, allLogs;
+  int pct = 0;
+  size_t curB = 0, totB = 0;
+  bool canClose = false;
+  OtaUpdater::ensureMutex();
+  if (xSemaphoreTake(OtaUpdater::g_statusMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+    title = OtaUpdater::g_consoleTitle;
+    step = OtaUpdater::g_consoleStep;
+    pct = OtaUpdater::g_consolePct;
+    curB = OtaUpdater::g_consoleBytes;
+    totB = OtaUpdater::g_consoleTotal;
+    canClose = OtaUpdater::g_consoleCanClose;
+    for (int i = 0; i < OtaUpdater::g_consoleLogCount; i++) {
+      if (i > 0) allLogs += "\n";
+      allLogs += OtaUpdater::g_consoleLogs[i];
+    }
+    xSemaphoreGive(OtaUpdater::g_statusMutex);
+  }
+
+  if (s_otaTitleLbl) lv_label_set_text(s_otaTitleLbl, title.c_str());
+  if (s_otaLogsLbl && allLogs.length() > 0) lv_label_set_text(s_otaLogsLbl, allLogs.c_str());
+  if (s_otaBar) lv_bar_set_value(s_otaBar, pct, LV_ANIM_OFF);
+  if (s_otaPctLbl) {
+    char pb[16]; snprintf(pb, sizeof(pb), "%d%%", pct);
+    lv_label_set_text(s_otaPctLbl, pb);
+  }
+  if (s_otaBytesLbl) {
+    char bb[48];
+    if (totB > 0) snprintf(bb, sizeof(bb), "%u / %u KB", (unsigned)(curB / 1024), (unsigned)(totB / 1024));
+    else          snprintf(bb, sizeof(bb), "%u KB", (unsigned)(curB / 1024));
+    lv_label_set_text(s_otaBytesLbl, bb);
+  }
+  if (s_otaStepLbl) lv_label_set_text(s_otaStepLbl, step.c_str());
+  if (s_otaCloseBtn) {
+    if (canClose) lv_obj_remove_flag(s_otaCloseBtn, LV_OBJ_FLAG_HIDDEN);
+    else          lv_obj_add_flag(s_otaCloseBtn, LV_OBJ_FLAG_HIDDEN);
+  }
+}
 
 static void showDisplayTrialModalNow() {
   if (s_trialMhz == 0 || s_trialOverlay) return;
@@ -994,7 +1146,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "METROSLASHOS v2.5.1  ·  TRIPLE-FB 45HZ · RECOVERY V2.5.1");
+  lv_label_set_text(topTag, "METROSLASHOS v2.5.2  ·  TRIPLE-FB 45HZ · OTA CONSOLE");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
@@ -1027,7 +1179,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO METROSLASHOS v2.5.1...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO METROSLASHOS v2.5.2...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, UIKit::C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -1173,7 +1325,7 @@ void tick() {
         else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 + NVS WEAR-GUARD" : "STORAGE // CMD0 HOT-PLUG + NVS WEAR-GUARD");
         else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "PWR // LOCK SCREEN · DOBLE TOQUE GT911 · OTA");
         else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "BRIDGE // BLE HID · GATT 0xFFF0 · QR YTM");
-        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.5.1");
+        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.5.2");
       }
       if (s_bootProgress >= 100) {
         s_bootFinished = true;
@@ -1185,6 +1337,13 @@ void tick() {
         }
       }
     }
+    return;
+  }
+
+  // 0a. Full-Screen Live Percentage OTA Console Overlay (v2.5.2)
+  syncOtaConsoleOverlay();
+  if (s_otaOverlay) {
+    s_lastActivityMs = now;
     return;
   }
 
