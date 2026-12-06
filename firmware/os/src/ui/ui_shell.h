@@ -29,6 +29,7 @@ void handleTouchGesture(bool pressed, int16_t x, int16_t y); // 4-way gestures +
 bool isScreenOff();
 void lockScreen(bool turnOffBacklight = true);
 void wakeToLockScreen();
+void unlockScreen();
 void navigateTo(Page page, SettingsTab tab = SettingsTab::WIFI);
 void navigateBack();
 void applyThemeAndRefresh();

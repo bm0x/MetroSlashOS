@@ -63,7 +63,7 @@ class HomeTilesApp : public IApp {
     }
     if (m_glanceMetaLbl) {
       char gm[84];
-      snprintf(gm, sizeof(gm), "%u notas  ·  %u eventos  ·  %lu FPS  ·  PSRAM %u MB",
+      snprintf(gm, sizeof(gm), "%u notas  ·  %u eventos  ·  %lu HZ  ·  PSRAM %u MB",
                (unsigned)PIMStorage::g_notes.size(),
                (unsigned)PIMStorage::g_events.size(),
                (unsigned long)g_osCurrentFps,

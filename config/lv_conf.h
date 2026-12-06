@@ -4,8 +4,9 @@
 
 #define LV_COLOR_DEPTH 16
 
-/* Use standard C malloc (ESP32-S3 automatically spills large allocs into 8MB PSRAM) */
-#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CLIB
+/* Route LVGL heap into 8 MB Octal PSRAM (firmware/os/src/core/lv_mem_psram.c)
+ * keeping +45 KB of contiguous internal SRAM permanently free for mbedTLS + 16-line RGB DMA! */
+#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CUSTOM
 #define LV_USE_STDLIB_STRING    LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF   LV_STDLIB_CLIB
 

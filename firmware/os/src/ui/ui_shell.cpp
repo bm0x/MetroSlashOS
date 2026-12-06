@@ -460,7 +460,7 @@ static void buildActionDrawerWidgets() {
   lv_obj_set_style_text_color(hdr, UIKit::C(th.accent), 0);
 
   char statBuf[120];
-  snprintf(statBuf, sizeof(statBuf), "MetroSlashOS v2.1.2 · %lu FPS · IP %s · SD %s",
+  snprintf(statBuf, sizeof(statBuf), "MetroSlashOS v2.1.3 · %lu HZ · IP %s · SD %s",
            (unsigned long)g_osCurrentFps,
            WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "OFF",
            BoardHAL::g_state.sd_ok ? "OK" : "--");
@@ -670,13 +670,13 @@ static void buildStatusBar() {
   lv_label_set_text(s_sbClock, "20:00");
   lv_obj_set_style_text_font(s_sbClock, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_sbClock, UIKit::C(th.text), 0);
-  lv_obj_align(s_sbClock, LV_ALIGN_CENTER, -36, 0);
+  lv_obj_align(s_sbClock, LV_ALIGN_CENTER, -34, 0);
 
   s_sbThemeTag = lv_label_create(s_statusBar);
   lv_label_set_text(s_sbThemeTag, th.code);
   lv_obj_set_style_text_font(s_sbThemeTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(s_sbThemeTag, UIKit::C(th.accent), 0);
-  lv_obj_align(s_sbThemeTag, LV_ALIGN_CENTER, 34, 0);
+  lv_obj_align(s_sbThemeTag, LV_ALIGN_CENTER, 44, 0);
 
   lv_obj_t* rightBox = lv_obj_create(s_statusBar);
   lv_obj_set_size(rightBox, 260, 32);
@@ -709,14 +709,6 @@ static void buildStatusBar() {
   lv_obj_set_style_text_font(s_sbWifi, &font_sm_12, 0);
   lv_obj_set_style_text_color(s_sbWifi, UIKit::C(th.muted), 0);
 
-  // Subtle Nothing-style swipe-down indicator pill
-  lv_obj_t* swipeCue = lv_obj_create(s_statusBar);
-  lv_obj_set_size(swipeCue, 44, 3);
-  lv_obj_align(swipeCue, LV_ALIGN_BOTTOM_MID, 0, -1);
-  UIKit::styleFlatBox(swipeCue, th.border, th.border, 2);
-  lv_obj_remove_flag(swipeCue, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_remove_flag(swipeCue, LV_OBJ_FLAG_SCROLLABLE);
-
   updateStatusNotifBadge();
 }
 
@@ -742,7 +734,7 @@ static void buildLockScreen() {
   UIKit::styleFlatBox(dot, th.accent, th.accent, LV_RADIUS_CIRCLE);
 
   lv_obj_t* brand = lv_label_create(s_lockOverlay);
-  lv_label_set_text(brand, "METROSLASHOS v2.1.2  ·  BLOQUEADO");
+  lv_label_set_text(brand, "METROSLASHOS v2.1.3  ·  BLOQUEADO");
   lv_obj_set_style_text_font(brand, &font_sm_12, 0);
   lv_obj_set_style_text_color(brand, UIKit::C(th.muted), 0);
   lv_obj_align(brand, LV_ALIGN_TOP_LEFT, 18, 2);
@@ -892,6 +884,13 @@ static void dismissLockScreen(bool animated) {
   resetTouchGesturesAndGuard(700);
 }
 
+void unlockScreen() {
+  if (s_powerState == PowerState::SCREEN_OFF) {
+    BoardHAL::setBacklight(true);
+  }
+  dismissLockScreen(false);
+}
+
 static void buildBootScreen() {
   const auto& th = ThemeEngine::current();
   s_bootOverlay = lv_obj_create(lv_layer_top());
@@ -900,7 +899,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "METROSLASHOS v2.1.2  ·  DEVBRIDGE · GITHUB OTA · VSYNC C");
+  lv_label_set_text(topTag, "METROSLASHOS v2.1.3  ·  DEVBRIDGE · GITHUB OTA · VSYNC C");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);

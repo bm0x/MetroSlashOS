@@ -8,6 +8,7 @@
 #include <Waveshare7HAL.h>
 #include "net_services.h"
 #include "ota_updater.h"
+#include "web_engine.h"
 #include "notif_center.h"
 #include "../ui/ui_shell.h"
 #include "../ui/ui_kit.h"
@@ -64,7 +65,7 @@ inline void fillRgb565BmpHeader(uint8_t hdr[66], int32_t w, int32_t h) {
 inline String buildTelemetryJson() {
   const esp_partition_t* running = esp_ota_get_running_partition();
   char buf[512];
-  String otaEsc = OtaUpdater::g_statusText;
+  String otaEsc = OtaUpdater::getStatusText();
   otaEsc.replace("\"", "'");
   snprintf(buf, sizeof(buf),
     "{\"os\":\"MetroSlashOS\",\"ver\":\"%s\",\"slot\":\"%s\",\"fps\":%lu,\"vsync\":%lu,"
@@ -187,6 +188,7 @@ inline String executeCommand(const String& cmdRaw) {
     }
     return "ERR:NO_SD";
   } else if (cmd.startsWith("NAV ")) {
+    UIShell::unlockScreen();
     String dst = cmd.substring(4); dst.trim(); dst.toLowerCase();
     if (dst == "home")        UIShell::navigateTo(UIShell::Page::START_TILES);
     else if (dst == "apps")   UIShell::navigateTo(UIShell::Page::APP_LIST);
@@ -201,7 +203,14 @@ inline String executeCommand(const String& cmdRaw) {
     else if (dst == "notes")  UIShell::navigateTo(UIShell::Page::NOTES);
     else return "ERR:UNKNOWN_PAGE";
     return "OK:NAV:" + dst;
+  } else if (cmd.startsWith("WEB ")) {
+    UIShell::unlockScreen();
+    String url = cmd.substring(4); url.trim();
+    UIShell::navigateTo(UIShell::Page::WEB_BROWSER);
+    WebEngine::openUrl(url);
+    return "OK:WEB:" + url;
   } else if (cmd == "BACK") {
+    UIShell::unlockScreen();
     UIShell::navigateBack();
     return "OK:BACK";
   } else if (cmd == "LOCK") {
@@ -210,6 +219,9 @@ inline String executeCommand(const String& cmdRaw) {
   } else if (cmd == "WAKE") {
     UIShell::wakeToLockScreen();
     return "OK:WAKE";
+  } else if (cmd == "UNLOCK") {
+    UIShell::unlockScreen();
+    return "OK:UNLOCK";
   } else if (cmd == "OTA_CHECK") {
     OtaUpdater::checkForUpdate();
     return "OK:OTA_CHECK_STARTED";

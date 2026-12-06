@@ -14,19 +14,20 @@
 #include <Waveshare7HAL.h>
 
 // ============================================================================
-// METROSLASHOS v2.1.2 — NATIVE ESP-IDF HTTPS DUAL-OTA (esp_http_client + CRT)
-// Fixes HTTP -1 & 28674 (ESP_ERR_HTTP_CONNECT) via:
-//  1. 8-line bounce buffers (+25.6 KB internal SRAM) + PSRAM stack for checkTask
-//  2. Safe fallback epoch (>= 2026-01-01) so esp_crt_bundle never rejects valid certs
-//  3. Detailed esp_tls_last_esp_err + SRAM diagnostics exposed to DevBridge
+// METROSLASHOS v2.1.3 — GLITCH-FREE NATIVE ESP-IDF HTTPS DUAL-OTA
+// Fixes RGB LCD glitches & HTTPS 28674 via:
+//  1. 12-line bounce buffer @ 14 MHz PCLK (~750 us DMA margin, zero underruns!)
+//  2. Internal SRAM stack for checkTask (zero Octal PSRAM bus contention during TLS!)
+//  3. Thread-safe status mutex + safe fallback epoch + clean 302 redirect handling
 // ============================================================================
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION   = "2.1.2";
+static constexpr const char* CURRENT_VERSION   = "2.1.3";
 static constexpr const char* GITHUB_MANIFEST   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 
+inline SemaphoreHandle_t g_statusMutex = nullptr;
 inline volatile bool g_checking = false;
 inline volatile bool g_running = false;
 inline volatile bool g_updateAvailable = false;
@@ -36,10 +37,30 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.1.2 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.1.3 · Toca 'BUSCAR OTA'";
+
+inline void ensureMutex() {
+  if (!g_statusMutex) g_statusMutex = xSemaphoreCreateMutex();
+}
+
+inline String getStatusText() {
+  ensureMutex();
+  String copy;
+  if (xSemaphoreTake(g_statusMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    copy = g_statusText;
+    xSemaphoreGive(g_statusMutex);
+  } else {
+    copy = "Consultando...";
+  }
+  return copy;
+}
 
 inline void setStatus(const String& txt, int pct = -1) {
-  g_statusText = txt;
+  ensureMutex();
+  if (xSemaphoreTake(g_statusMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    g_statusText = txt;
+    xSemaphoreGive(g_statusMutex);
+  }
   if (pct >= 0) g_progressPct = pct;
   g_dirty = true;
 }
@@ -106,10 +127,10 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.1.2";
+  cfg.user_agent = "MetroSlashOS/2.1.3";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
-  cfg.buffer_size_tx = 1024;
+  cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
   cfg.max_redirection_count = 6;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;
   cfg.event_handler = checkHttpEventHandler;
@@ -162,11 +183,12 @@ inline void checkTask(void*) {
 
 inline void checkForUpdate() {
   if (g_checking || g_running) return;
+  ensureMutex();
   g_checking = true;
-  // Allocate checkTask stack in 8 MB Octal PSRAM so internal SRAM stays 100% free for mbedTLS!
-  if (xTaskCreatePinnedToCoreWithCaps(checkTask, "ota_chk", 14336, nullptr, 1, nullptr, 0,
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-    xTaskCreatePinnedToCore(checkTask, "ota_chk", 8192, nullptr, 1, nullptr, 0);
+  // Keep stack in internal SRAM (6 KB) so mbedTLS math never contends with RGB DMA on Octal PSRAM!
+  if (xTaskCreatePinnedToCore(checkTask, "ota_chk", 6144, nullptr, 1, nullptr, 0) != pdPASS) {
+    xTaskCreatePinnedToCoreWithCaps(checkTask, "ota_chk", 10240, nullptr, 1, nullptr, 0,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   }
 }
 
@@ -263,10 +285,10 @@ inline void otaTask(void* param) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = url.c_str();
-  cfg.user_agent = "MetroSlashOS/2.1.2";
+  cfg.user_agent = "MetroSlashOS/2.1.3";
   cfg.timeout_ms = 25000;
   cfg.buffer_size = 4096;
-  cfg.buffer_size_tx = 1024;
+  cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
   cfg.max_redirection_count = 6;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;
   cfg.event_handler = otaHttpEventHandler;

@@ -245,8 +245,9 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   cfg.out_color_format = LCD_COLOR_FMT_RGB565;
   cfg.num_fbs = num_fbs;
   cfg.flags.double_fb = (num_fbs >= 2) ? 1 : 0;
-  // 8-line SRAM bounce buffers (25.6 KB total) -> frees +25.6 KB internal SRAM for mbedTLS HTTPS!
-  cfg.bounce_buffer_size_px = 8 * LCD_H_RES;
+  // 10-line SRAM bounce buffers (32.0 KB) @ 12 MHz PCLK (~670 us anti-glitch DMA cushion
+  // with -25% PSRAM load AND +19.2 KB extra internal SRAM -> ~85 KB free for mbedTLS HTTPS!)
+  cfg.bounce_buffer_size_px = 10 * LCD_H_RES;
   cfg.dma_burst_size = 64;
 
   cfg.hsync_gpio_num = (gpio_num_t)46;

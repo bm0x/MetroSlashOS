@@ -3,14 +3,14 @@
 Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3-Touch-LCD-7** (800×480 RGB565, táctil capacitivo GT911, expansor I²C CH422G/CH32V003, 16 MB Flash, 8 MB Octal PSRAM a 80 MHz, MicroSD con Hot-Plug), fusionando la claridad tipográfica de **NothingOS** (`Doto`, `Space Grotesk`, `Space Mono`) con el lenguaje visual y modular de **Metro UI**.
 
 > **Repositorio oficial:** `https://github.com/bm0x/MetroSlashOS`  
-> **Última versión:** `v2.1.2` + `Recovery v2.2` *(Home minimalista personalizable + OTA nativo HTTPS con fix SRAM/TLS + DevBridge telemetría y capturas de pantalla)*
+> **Última versión:** `v2.1.3` + `Recovery v2.2` *(Home minimalista + OTA HTTPS sin glitches DMA + DevBridge telemetría y capturas de pantalla)*
 
 ---
 
 ## Características Principales
 
 ### Motor Gráfico de Bajo Nivel en C (39.5 FPS reales sin *tearing*)
-- **Doble Framebuffer Hardware + VSYNC (`rgb_antitear.c`)**: LVGL 9.2.2 en `LV_DISPLAY_RENDER_MODE_DIRECT` sobre dos framebuffers completos en Octal PSRAM (`fb0`/`fb1`) con *bounce buffers* DMA de 8 líneas en SRAM interna a 16 MHz (optimizado para reservar +25.6 KB contiguos para TLS/HTTPS), volcado parcial de caché D-Cache (`esp_cache_msync`) solo sobre filas sucias y sincronización de doble semáforo en interrupción `IRAM_ATTR` de `VSYNC`.
+- **Doble Framebuffer Hardware + VSYNC (`rgb_antitear.c`)**: LVGL 9.2.2 en `LV_DISPLAY_RENDER_MODE_DIRECT` con heap de widgets alojado en Octal PSRAM (`lv_mem_psram.c`) sobre dos framebuffers completos (`fb0`/`fb1`) y *bounce buffers* DMA de 10 líneas en SRAM interna a 12 MHz (~670 µs de margen anti-glitch con -25% de carga en PSRAM y ~85 KB de SRAM libre para HTTPS), volcado parcial de caché D-Cache (`esp_cache_msync`) solo sobre filas sucias y sincronización de doble semáforo en interrupción `IRAM_ATTR` de `VSYNC`.
 - **Compositor de Transiciones 100% en C (`rgb_transition.c`)**: captura la pantalla saliente y entrante en PSRAM y compone transiciones fluidas bloqueadas a VSYNC sin sobrecarga de LVGL (`Push` lateral con paralaje, `Pop` hacia la derecha, subida a Inicio y cortina vertical del Centro de Acciones).
 - **Compilación optimizada en `-O2`** con ciclo de vida estricto de aplicación única (`IApp`): al abrir una app, la anterior se destruye por completo para dedicar CPU y RAM únicamente a la tarea activa.
 

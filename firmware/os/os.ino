@@ -79,12 +79,12 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.1.2 (TLS FIX · DEVBRIDGE) ");
+  Serial.println("  METROSLASHOS v2.1.3 (GLITCH-FREE TLS/UI)  ");
   Serial.println("=============================================");
 
-  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 16MHz + MicroSD)
+  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 12MHz + MicroSD)
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(2, 16000000);
+  BoardHAL::initRGBDisplay(2, 12000000);
   BoardHAL::initSDCard();
   BoardHAL::startSDHotplugMonitor();
 
@@ -149,9 +149,10 @@ void loop() {
 
   uint32_t now = millis();
   if (now - lastFpsSample >= 1000) {
-    uint32_t frames = g_osRenderFrames;
-    g_osCurrentFps = frames - lastFrameCount;
-    lastFrameCount = frames;
+    uint32_t curVsync = BoardHAL::g_state.antitear.vsync_count;
+    uint32_t dt = now - lastFpsSample;
+    g_osCurrentFps = (dt > 0) ? ((curVsync - lastFrameCount) * 1000UL) / dt : 35;
+    lastFrameCount = curVsync;
     lastFpsSample = now;
   }
 

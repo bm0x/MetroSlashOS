@@ -96,26 +96,26 @@ public:
     for (const auto& n : PIMStorage::g_notes) {
       bool sel = (n.id == s_activeNoteId);
       lv_obj_t* row = lv_btn_create(list);
-      lv_obj_set_size(row, 226, 56);
+      lv_obj_set_size(row, 226, 60);
       UIKit::styleFlatBox(row, sel ? th.surface2 : th.bg, sel ? th.accent : th.border, 2);
-      lv_obj_set_style_pad_hor(row, 10, 0);
+      lv_obj_set_style_pad_all(row, 8, 0);
       lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
 
       lv_obj_t* lt = lv_label_create(row);
       lv_label_set_text(lt, n.title.c_str());
-      lv_obj_set_width(lt, 202);
+      lv_obj_set_size(lt, 206, 22);
       lv_label_set_long_mode(lt, LV_LABEL_LONG_DOT);
       lv_obj_set_style_text_font(lt, &font_sg_16, 0);
       lv_obj_set_style_text_color(lt, UIKit::C(sel ? th.accent : th.text), 0);
-      lv_obj_align(lt, LV_ALIGN_TOP_LEFT, 0, 6);
+      lv_obj_align(lt, LV_ALIGN_TOP_LEFT, 0, 0);
 
       lv_obj_t* lp = lv_label_create(row);
       lv_label_set_text(lp, n.body.length() ? n.body.c_str() : "(Nota vacía)");
-      lv_obj_set_width(lp, 202);
+      lv_obj_set_size(lp, 206, 16);
       lv_label_set_long_mode(lp, LV_LABEL_LONG_DOT);
       lv_obj_set_style_text_font(lp, &font_sm_12, 0);
       lv_obj_set_style_text_color(lp, UIKit::C(th.muted), 0);
-      lv_obj_align(lp, LV_ALIGN_BOTTOM_LEFT, 0, -6);
+      lv_obj_align(lp, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
       lv_obj_add_event_cb(row, [](lv_event_t* e) {
         s_activeNoteId = (uint32_t)(uintptr_t)lv_event_get_user_data(e);

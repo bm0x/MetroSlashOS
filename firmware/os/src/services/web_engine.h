@@ -205,7 +205,14 @@ struct StreamParserState {
     t.trim();
     if (t.length() == 0) return;
 
-    // Strip CDATA / comments
+    // Unwrap <![CDATA[...]]> text directly (used by BBC Mundo & most RSS feeds!)
+    if (t.startsWith("![CDATA[")) {
+      String cdata = t.substring(8);
+      if (cdata.endsWith("]]")) cdata = cdata.substring(0, cdata.length() - 2);
+      if (textBuf.length() + cdata.length() < 420) textBuf += cdata;
+      return;
+    }
+    // Strip comments / XML prolog
     if (t.startsWith("!--") || t.startsWith("?xml")) {
       if (t.startsWith("?xml")) isXmlRss = true;
       return;
@@ -547,6 +554,7 @@ inline void fetchTask(void* param) {
       int code = http.GET();
       if (code >= 200 && code < 400) {
         WiFiClient* stream = http.getStreamPtr();
+        int expectedLen = http.getSize();
         size_t totalBytes = 0;
 
         if (BoardHAL::g_state.sd_ok) {
@@ -556,13 +564,15 @@ inline void fetchTask(void* param) {
           if (cacheF) {
             uint8_t buf[1024];
             uint32_t t0 = millis();
-            while (http.connected() && totalBytes < 200000 && (millis() - t0) < 7500) {
+            uint32_t lastRx = t0;
+            while (totalBytes < 200000 && (millis() - t0) < 7500) {
+              if (expectedLen > 0 && (int)totalBytes >= expectedLen) break;
               size_t avail = stream->available();
               if (avail > 0) {
                 int r = stream->readBytes(buf, min(avail, sizeof(buf)));
-                if (r > 0) { cacheF.write(buf, r); totalBytes += r; }
+                if (r > 0) { cacheF.write(buf, r); totalBytes += r; lastRx = millis(); }
               } else {
-                if (!http.connected()) break;
+                if (!http.connected() || (totalBytes > 0 && (millis() - lastRx) > 900)) break;
                 delay(5);
               }
             }
@@ -639,9 +649,10 @@ inline void openUrl(const String& url) {
   g_loading = true;
   NetServices::stopBleScan(); // Keep internal SRAM free for HTTPS TLS handshakes
   String* arg = new String(url);
-  if (xTaskCreatePinnedToCoreWithCaps(fetchTask, "metronet", 12288, arg, 1, nullptr, 0,
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-    xTaskCreatePinnedToCore(fetchTask, "metronet", 10240, arg, 1, nullptr, 0);
+  // Keep stack in internal SRAM (6 KB) to avoid PSRAM bus contention with RGB LCD DMA
+  if (xTaskCreatePinnedToCore(fetchTask, "metronet", 6144, arg, 1, nullptr, 0) != pdPASS) {
+    xTaskCreatePinnedToCoreWithCaps(fetchTask, "metronet", 12288, arg, 1, nullptr, 0,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   }
 }
 

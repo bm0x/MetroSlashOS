@@ -627,14 +627,14 @@ class SettingsApp : public IApp {
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "METROSLASHOS v2.1.2");
+      lv_label_set_text(h, "METROSLASHOS v2.1.3");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
       const esp_partition_t* running = esp_ota_get_running_partition();
       char info[420];
       snprintf(info, sizeof(info),
-        "OS    : METROSLASHOS v2.1.2 (%lu FPS · DUAL-FB VSYNC)\n"
+        "OS    : METROSLASHOS v2.1.3 (%lu HZ · DUAL-FB VSYNC)\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB)\n"
         "REPO  : github.com/bm0x/MetroSlashOS · IP %s",
@@ -723,7 +723,8 @@ class SettingsApp : public IApp {
       });
 
       m_otaStatusLbl = lv_label_create(pane);
-      lv_label_set_text(m_otaStatusLbl, OtaUpdater::g_statusText.c_str());
+      String otaInit = OtaUpdater::getStatusText();
+      lv_label_set_text(m_otaStatusLbl, otaInit.c_str());
       lv_obj_set_style_text_font(m_otaStatusLbl, &font_sm_12, 0);
       lv_obj_set_style_text_color(m_otaStatusLbl, UIKit::C(th.accent), 0);
 
@@ -863,7 +864,10 @@ public:
     }
     if (OtaUpdater::g_dirty) {
       OtaUpdater::g_dirty = false;
-      if (m_otaStatusLbl) lv_label_set_text(m_otaStatusLbl, OtaUpdater::g_statusText.c_str());
+      if (m_otaStatusLbl) {
+        String st = OtaUpdater::getStatusText();
+        lv_label_set_text(m_otaStatusLbl, st.c_str());
+      }
     }
   }
 
