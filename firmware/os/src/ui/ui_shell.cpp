@@ -460,7 +460,7 @@ static void buildActionDrawerWidgets() {
   lv_obj_set_style_text_color(hdr, UIKit::C(th.accent), 0);
 
   char statBuf[120];
-  snprintf(statBuf, sizeof(statBuf), "MetroSlashOS v2.2.3 · %lu HZ · IP %s · SD %s",
+  snprintf(statBuf, sizeof(statBuf), "MetroSlashOS v2.2.4 · %lu HZ · IP %s · SD %s",
            (unsigned long)g_osCurrentFps,
            WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "OFF",
            BoardHAL::g_state.sd_ok ? "OK" : "--");
@@ -734,7 +734,7 @@ static void buildLockScreen() {
   UIKit::styleFlatBox(dot, th.accent, th.accent, LV_RADIUS_CIRCLE);
 
   lv_obj_t* brand = lv_label_create(s_lockOverlay);
-  lv_label_set_text(brand, "METROSLASHOS v2.2.3  ·  BLOQUEADO");
+  lv_label_set_text(brand, "METROSLASHOS v2.2.4  ·  BLOQUEADO");
   lv_obj_set_style_text_font(brand, &font_sm_12, 0);
   lv_obj_set_style_text_color(brand, UIKit::C(th.muted), 0);
   lv_obj_align(brand, LV_ALIGN_TOP_LEFT, 18, 2);
@@ -899,7 +899,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "METROSLASHOS v2.2.3  ·  DYNAMIC DMA · RECOVERY V2.4");
+  lv_label_set_text(topTag, "METROSLASHOS v2.2.4  ·  ANTI-BRICK C · RECOVERY V2.5");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);

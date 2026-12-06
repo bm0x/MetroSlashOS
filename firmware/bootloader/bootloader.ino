@@ -251,12 +251,9 @@ static void drawProgressBar(int pct, const char* subtitle) {
   presentScreen();
 }
 
-// ---- Partition & Firmware Helpers ----
+// ---- Partition & Firmware Helpers (Low-Level C SHA-256 + Segment Verification!) ----
 static bool hasValidApp(const esp_partition_t* part) {
-  if (!part) return false;
-  uint8_t magic = 0;
-  if (esp_partition_read(part, 0, &magic, 1) != ESP_OK) return false;
-  return (magic == 0xE9);
+  return boot_guard_verify_partition_image(part);
 }
 
 static uint32_t computeFileFingerprint(File& f, size_t& outSize) {
@@ -739,7 +736,7 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
 
   // Header strip
   drawText(24, 16, "METROSLASHOS", 3, COL_TEXT, true);
-  drawText(278, 16, "RECOVERY V2.4", 3, COL_ACCENT, true);
+  drawText(278, 16, "RECOVERY V2.5", 3, COL_ACCENT, true);
   fillRect(764, 22, 12, 12, COL_ACCENT);
 
   char sub[112];
@@ -867,7 +864,7 @@ static void runRecoveryLoop() {
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== METROSLASHOS RECOVERY v2.4 ===");
+  Serial.println("\n=== METROSLASHOS RECOVERY v2.5 (ANTI-BRICK C) ===");
 
   BoardHAL::initExpanderAndTouch();
   BoardHAL::initRGBDisplay(1, 12000000); // Rock-solid 12MHz PCLK for Recovery
@@ -930,8 +927,8 @@ void setup() {
     bootLog("SYS", "SIN MICROSD - USANDO FLASH INTERNA", COL_MUTED);
   }
 
-  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.4!
-  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.4", COL_CYAN);
+  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.5!
+  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.5", COL_CYAN);
   int16_t tx = 0, ty = 0;
   for (int i = 0; i < 40; i++) {
     int pct = 20 + (i * 2);
@@ -944,8 +941,13 @@ void setup() {
     delay(45);
   }
 
-  // Respect the active Dual-OTA slot saved by Wi-Fi OTA or Recovery!
-  uint8_t activeSlot = getActiveOtaSlot();
+  // Low-level C Boot Guard: SHA-256 verifies slots & auto-rolls back failed OTAs/boot-loops!
+  bool didRollback = false;
+  uint8_t activeSlot = boot_guard_recovery_resolve_slot(ota0, ota1, &didRollback);
+  if (didRollback) {
+    bootLog("WARN", "ROLLBACK AUTOMATICO: RESTAURANDO SLOT SANO!", COL_WARN);
+    delay(1200);
+  }
   if (activeSlot == 1 && hasValidApp(ota1)) {
     bootIntoPartition(ota1, "METROSLASHOS (OTA_1)");
   } else if (hasValidApp(ota0)) {

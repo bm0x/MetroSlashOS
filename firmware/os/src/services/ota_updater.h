@@ -24,7 +24,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "2.2.3";
+static constexpr const char* CURRENT_VERSION     = "2.2.4";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -41,7 +41,7 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.2.3 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.2.4 · Toca 'BUSCAR OTA'";
 
 inline void ensureMutex() {
   if (!g_statusMutex) g_statusMutex = xSemaphoreCreateMutex();
@@ -131,7 +131,7 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.2.3";
+  cfg.user_agent = "MetroSlashOS/2.2.4";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
@@ -299,7 +299,7 @@ inline void otaTask(void* param) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = url.c_str();
-  cfg.user_agent = "MetroSlashOS/2.2.3";
+  cfg.user_agent = "MetroSlashOS/2.2.4";
   cfg.timeout_ms = 30000;
   cfg.buffer_size = 4096;
   cfg.buffer_size_tx = 2048; // Plenty of room for GitHub S3 signed 302 redirect URLs
@@ -320,12 +320,20 @@ inline void otaTask(void* param) {
   if (err == ESP_OK && statusCode == 200 && ctx.started && !ctx.failed && ctx.written > 65536) {
     if (esp_ota_end(ctx.handle) == ESP_OK) {
       esp_ota_set_boot_partition(target);
-      // Sync active slot with Recovery v2.4 so Recovery reboots into the newest slot too!
+      // Arm A/B Trial-Boot Rollback in NVS: new OS has 2 attempts to confirm healthy or Recovery rolls back!
+      const esp_partition_t* cur = esp_ota_get_running_partition();
+      uint8_t oldSlot = (cur && cur->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0;
+      uint8_t newSlot = (target->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0;
       Preferences bp;
       bp.begin("bootcfg", false);
-      bp.putUChar("ota_slot", (target->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0);
+      bp.putUChar("prev_slot", oldSlot);
+      bp.putUChar("ota_slot", newSlot);
+      bp.putUChar("boot_ok", 0);
+      bp.putUChar("trial_left", 2);
+      bp.putUChar("boot_fails", 0);
       bp.end();
-      Serial.printf("[OTA] SUCCESS! Wrote %u bytes to %s. Rebooting...\n", (unsigned)ctx.written, target->label);
+      Serial.printf("[OTA] SUCCESS! Wrote %u bytes to %s (trial_left=2, prev=%u). Rebooting...\n",
+                    (unsigned)ctx.written, target->label, oldSlot);
       Serial.flush();
       vTaskDelay(pdMS_TO_TICKS(200));
       esp_restart();
@@ -350,16 +358,18 @@ inline void installLatest() {
 }
 
 // ============================================================================
-// WI-FI RECOVERY (factory @ 0x010000) OTA UPDATER
-// Downloads metroslash_recovery.bin from GitHub Releases and writes cleanly to
-// the factory partition sector-by-sector (4 KB aligned) without touching OS!
+// ATOMIC PSRAM-STAGED WI-FI RECOVERY (factory @ 0x010000) OTA UPDATER
+// Downloads ENTIRE metroslash_recovery.bin into 8 MB Octal PSRAM FIRST while
+// factory Flash remains 100% UNTOUCHED. Only after complete HTTP 200 + size +
+// 0xE9 magic validation does it erase & write factory in < 1.5 seconds!
+// -> IMPOSSIBLE to brick factory if Wi-Fi drops mid-download!
 // ============================================================================
 struct RecOtaCtx {
-  const esp_partition_t* factory = nullptr;
-  size_t written = 0;
-  size_t erasedUpTo = 0;
-  bool started = false;
-  bool failed = false;
+  uint8_t* psramBuf = nullptr;
+  size_t   cap = 0;
+  size_t   received = 0;
+  int64_t  contentLen = 0;
+  bool     failed = false;
 };
 
 static esp_err_t recHttpEventHandler(esp_http_client_event_t* evt) {
@@ -369,34 +379,21 @@ static esp_err_t recHttpEventHandler(esp_http_client_event_t* evt) {
     esp_tls_error_handle_t errH = (esp_tls_error_handle_t)evt->data;
     g_lastTlsEspErr = (int)errH->last_error;
     g_lastTlsStackErr = (int)errH->esp_tls_error_code;
+  } else if (evt->event_id == HTTP_EVENT_REDIRECT) {
+    ctx->contentLen = 0;
+    ctx->received = 0;
+  } else if (evt->event_id == HTTP_EVENT_ON_HEADER) {
+    if (strcasecmp(evt->header_key, "Content-Length") == 0 && evt->header_value) {
+      ctx->contentLen = atoll(evt->header_value);
+    }
   } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data && evt->data_len > 0) {
     if (esp_http_client_get_status_code(evt->client) != 200) return ESP_OK;
-    const uint8_t* bytes = (const uint8_t*)evt->data;
-    if (!ctx->started) {
-      if (bytes[0] != 0xE9) {
-        Serial.printf("[REC-OTA] Invalid ESP32 magic: 0x%02X\n", bytes[0]);
-        ctx->failed = true;
-        return ESP_FAIL;
-      }
-      ctx->started = true;
-    }
-    if (ctx->written + evt->data_len > ctx->factory->size) {
-      Serial.println("[REC-OTA] Binary exceeds 2MB factory partition");
+    if (ctx->received + evt->data_len > ctx->cap) {
       ctx->failed = true;
       return ESP_FAIL;
     }
-    while (ctx->erasedUpTo < ctx->written + evt->data_len) {
-      if (esp_partition_erase_range(ctx->factory, ctx->erasedUpTo, 4096) != ESP_OK) {
-        ctx->failed = true;
-        return ESP_FAIL;
-      }
-      ctx->erasedUpTo += 4096;
-    }
-    if (esp_partition_write(ctx->factory, ctx->written, bytes, evt->data_len) != ESP_OK) {
-      ctx->failed = true;
-      return ESP_FAIL;
-    }
-    ctx->written += evt->data_len;
+    memcpy(ctx->psramBuf + ctx->received, evt->data, evt->data_len);
+    ctx->received += evt->data_len;
   }
   return ESP_OK;
 }
@@ -415,22 +412,27 @@ inline void recoveryOtaTask(void*) {
     vTaskDelete(nullptr);
     return;
   }
+
+  constexpr size_t MAX_REC_BYTES = 1024 * 1024; // 1 MB PSRAM staging buffer (Recovery is ~450 KB)
+  uint8_t* stageBuf = (uint8_t*)heap_caps_malloc(MAX_REC_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!stageBuf) {
+    setStatus("Error: sin PSRAM para staging de Recovery", 0);
+    g_running = false;
+    vTaskDelete(nullptr);
+    return;
+  }
+
   NetServices::stopBleScan();
   ensureReasonableEpochForTls();
-  setStatus("Actualizando RECOVERY (factory) desde GitHub (~12s)...", 10);
-  vTaskDelay(pdMS_TO_TICKS(1400));
-
-  g_uiSuspendedAck = false;
-  g_suspendUi = true;
-  uint32_t waitT0 = millis();
-  while (!g_uiSuspendedAck && (millis() - waitT0) < 1000) vTaskDelay(pdMS_TO_TICKS(10));
-  BoardHAL::cleanShutdownDisplay();
+  setStatus("Descargando Recovery a PSRAM (Flash intacta)...", 20);
 
   RecOtaCtx ctx;
-  ctx.factory = fac;
+  ctx.psramBuf = stageBuf;
+  ctx.cap = min(MAX_REC_BYTES, (size_t)fac->size);
+
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_RECOVERY_BIN;
-  cfg.user_agent = "MetroSlashOS/2.2.3";
+  cfg.user_agent = "MetroSlashOS/2.2.4";
   cfg.timeout_ms = 30000;
   cfg.buffer_size = 4096;
   cfg.buffer_size_tx = 2048;
@@ -447,8 +449,49 @@ inline void recoveryOtaTask(void*) {
     statusCode = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
   }
-  Serial.printf("[REC-OTA] Done: err=0x%X HTTP=%d written=%u failed=%d. Rebooting...\n",
-                (unsigned)err, statusCode, (unsigned)ctx.written, (int)ctx.failed);
+
+  bool valid = (err == ESP_OK && statusCode == 200 && !ctx.failed &&
+                ctx.received >= 131072 && stageBuf[0] == 0xE9 &&
+                (ctx.contentLen <= 0 || (int64_t)ctx.received == ctx.contentLen));
+
+  if (!valid) {
+    heap_caps_free(stageBuf);
+    char eb[96];
+    snprintf(eb, sizeof(eb), "Recovery abortado sin tocar Flash (HTTP=%d %uB)", statusCode, (unsigned)ctx.received);
+    Serial.printf("[REC-OTA] %s\n", eb);
+    setStatus(eb, 0);
+    g_running = false;
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  setStatus("Imagen Recovery verificada! Grabando factory (~2s)...", 80);
+  vTaskDelay(pdMS_TO_TICKS(1000));
+
+  g_uiSuspendedAck = false;
+  g_suspendUi = true;
+  uint32_t waitT0 = millis();
+  while (!g_uiSuspendedAck && (millis() - waitT0) < 1000) vTaskDelay(pdMS_TO_TICKS(10));
+  BoardHAL::cleanShutdownDisplay();
+
+  size_t eraseLen = (ctx.received + 4095) & ~((size_t)4095);
+  bool flashOk = (esp_partition_erase_range(fac, 0, eraseLen) == ESP_OK);
+  if (flashOk) {
+    size_t off = 0;
+    while (off < ctx.received) {
+      size_t chunk = min((size_t)4096, ctx.received - off);
+      if (esp_partition_write(fac, off, stageBuf + off, chunk) != ESP_OK) {
+        flashOk = false;
+        break;
+      }
+      off += chunk;
+    }
+  }
+  heap_caps_free(stageBuf);
+
+  bool verifiedFlash = flashOk && boot_guard_verify_partition_image(fac);
+  Serial.printf("[REC-OTA] Atomic write done: bytes=%u flashOk=%d shaVerify=%d. Rebooting...\n",
+                (unsigned)ctx.received, (int)flashOk, (int)verifiedFlash);
   Serial.flush();
   vTaskDelay(pdMS_TO_TICKS(250));
   esp_restart();

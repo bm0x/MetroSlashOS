@@ -1,6 +1,9 @@
 #pragma once
 #include <Arduino.h>
 #include <Preferences.h>
+#include <SD.h>
+#include <ArduinoJson.h>
+#include <Waveshare7HAL.h>
 
 struct OSConfig {
   // Network
@@ -78,9 +81,53 @@ struct OSConfig {
     p.end();
   }
 
+  // Zero-loss MicroSD Config Backup & Auto-Restore (survives full USB NVS wipes!)
+  void tryRestoreFromSD() {
+    if (wifiSsid.length() > 0 || !BoardHAL::g_state.sd_ok) return;
+    if (!SD.exists("/data/config_backup.json")) return;
+    File f = SD.open("/data/config_backup.json", FILE_READ);
+    if (!f) return;
+    JsonDocument doc;
+    if (deserializeJson(doc, f) == DeserializationError::Ok) {
+      if (doc["w_ssid"].is<const char*>()) wifiSsid = doc["w_ssid"].as<const char*>();
+      if (doc["w_pass"].is<const char*>()) wifiPass = doc["w_pass"].as<const char*>();
+      if (doc["owner"].is<const char*>())  ownerName = doc["owner"].as<const char*>();
+      if (doc["theme"].is<int>())          themeId = (uint8_t)constrain(doc["theme"].as<int>(), 0, 5);
+      if (doc["tz"].is<int>())             tzOffsetHours = (int8_t)constrain(doc["tz"].as<int>(), -12, 12);
+      if (doc["f24h"].is<bool>())          format24h = doc["f24h"].as<bool>();
+      if (doc["alock"].is<int>())          autoLockSec = (uint16_t)doc["alock"].as<int>();
+      if (doc["d_anim"].is<int>())         animStyle = (uint8_t)constrain(doc["d_anim"].as<int>(), 0, 3);
+      if (doc["pro_url"].is<const char*>()) proProxyUrl = doc["pro_url"].as<const char*>();
+      f.close();
+      save(false); // Mirror restored settings straight back into NVS!
+      Serial.printf("[CFG] Auto-restored Wi-Fi (%s) & settings from MicroSD backup!\n", wifiSsid.c_str());
+    } else {
+      f.close();
+    }
+  }
+
+  void backupToSD() const {
+    if (!BoardHAL::g_state.sd_ok || wifiSsid.length() == 0) return;
+    if (!SD.exists("/data")) SD.mkdir("/data");
+    File f = SD.open("/data/config_backup.json", FILE_WRITE);
+    if (!f) return;
+    JsonDocument doc;
+    doc["w_ssid"]  = wifiSsid;
+    doc["w_pass"]  = wifiPass;
+    doc["owner"]   = ownerName;
+    doc["theme"]   = themeId;
+    doc["tz"]      = tzOffsetHours;
+    doc["f24h"]    = format24h;
+    doc["alock"]   = autoLockSec;
+    doc["d_anim"]  = animStyle;
+    doc["pro_url"] = proProxyUrl;
+    serializeJson(doc, f);
+    f.close();
+  }
+
   // Smart Flash/NVS Wear-Leveling Save: writes ONLY modified keys so SPI1 Flash
   // isn't erased unnecessarily (protects Flash endurance & avoids PSRAM bus stalls!).
-  void save() const {
+  void save(bool mirrorSD = true) const {
     Preferences p;
     p.begin("nmetro", false);
     auto putStrDiff = [&](const char* k, const String& v) {
@@ -125,6 +172,7 @@ struct OSConfig {
     putStrDiff("pro_url", proProxyUrl);
     putStrDiff("ota_url", otaUrl);
     p.end();
+    if (mirrorSD) backupToSD();
   }
 };
 

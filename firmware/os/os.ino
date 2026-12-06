@@ -5,6 +5,9 @@
 #include <WiFiClientSecure.h>
 #include <lvgl.h>
 #include "esp_heap_caps.h"
+#include "esp_ota_ops.h"
+#include "esp_task_wdt.h"
+#include <Preferences.h>
 #include <Waveshare7HAL.h>
 #include "src/core/os_config.h"
 #include "src/core/theme_engine.h"
@@ -30,6 +33,9 @@ static lv_indev_t*   s_indev = nullptr;
 // Live FPS telemetry (exported to UI Shell)
 volatile uint32_t g_osRenderFrames = 0;
 volatile uint32_t g_osCurrentFps = 0;
+static bool     s_bootConfirmed = false;
+static bool     s_safeModeRecovered = false;
+static uint32_t s_bootReadyMs = 0;
 
 static uint32_t lvglTickCb() {
   return millis();
@@ -79,21 +85,35 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.2.3 (DYNAMIC DMA · OTA)   ");
+  Serial.println("  METROSLASHOS v2.2.4 (ANTI-BRICK · WDT)    ");
   Serial.println("=============================================");
 
-  // 1. Load NVS config early so Display PCLK (12/14/16 MHz -> 30/35/40 Hz) applies at boot!
-  g_cfg.load();
-  uint32_t pclkHz = (uint32_t)g_cfg.displayMhz * 1000000UL;
-  if (pclkHz < 12000000UL || pclkHz > 16000000UL) pclkHz = 14000000UL;
+  // 1. Low-level C Boot Guard (RTC + NVS boot-loop detection BEFORE Display/LVGL init!)
+  if (boot_guard_os_begin()) {
+    s_safeModeRecovered = true;
+    Serial.println("[SAFE-MODE] Consecutive boot failures detected -> forcing safe 12MHz (30Hz)!");
+  }
 
-  // 2. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC + MicroSD)
+  // 2. Load NVS config early so Display PCLK applies cleanly (auto-clamped to 12MHz in Safe-Mode!)
+  g_cfg.load();
+  if (s_safeModeRecovered) {
+    g_cfg.displayMhz = 12;
+    g_cfg.animStyle = 0;
+    g_cfg.save(false);
+  }
+  uint32_t pclkHz = (uint32_t)g_cfg.displayMhz * 1000000UL;
+  if (pclkHz < 12000000UL || pclkHz > 16000000UL) pclkHz = 12000000UL;
+
+  // 3. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC + MicroSD)
   BoardHAL::initExpanderAndTouch();
   BoardHAL::initRGBDisplay(2, pclkHz);
   BoardHAL::initSDCard();
   BoardHAL::startSDHotplugMonitor();
 
-  // 3. Load PIM (Calendar/Notes), Web bookmarks & Theme Engine
+  // 4. Auto-restore Wi-Fi & settings from MicroSD if NVS was freshly wiped
+  g_cfg.tryRestoreFromSD();
+
+  // 5. Load PIM (Calendar/Notes), Web bookmarks & Theme Engine
   PIMStorage::load();
   WebEngine::loadBookmarks();
   ThemeEngine::set(g_cfg.themeId);
@@ -128,11 +148,27 @@ void setup() {
   Serial.printf("[OS] Ready! Free Internal SRAM: %u KB, Free PSRAM: %u KB\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                 (unsigned)(ESP.getFreePsram() / 1024));
+
+  // Enable low-level C Hardware Task Watchdog (12s) on loopTask so deadlocks auto-recover!
+  boot_guard_arm_wdt(12000);
+  s_bootReadyMs = millis();
+  if (s_safeModeRecovered) {
+    UIKit::showToast("MODO SEGURO: PANTALLA RESTAURADA A 30 HZ");
+  }
 }
 
 void loop() {
   static uint32_t lastFpsSample = 0;
   static uint32_t lastFrameCount = 0;
+
+  boot_guard_feed_wdt();
+
+  // After 5 seconds of stable live operation, confirm healthy boot in pure C (cancels OTA rollback!)
+  if (!s_bootConfirmed && (millis() - s_bootReadyMs) >= 5000) {
+    s_bootConfirmed = true;
+    boot_guard_os_confirm_healthy();
+    Serial.println("[OS] Boot confirmed healthy (rollback cancelled, boot_fails=0)");
+  }
 
   // Safe Core-1 suspend handshake during Wi-Fi Dual-OTA Flash writes (prevents RGB teardown crash!)
   if (OtaUpdater::g_suspendUi) {

@@ -8,6 +8,7 @@
 #include "rgb_antitear.h"
 #include "rgb_transition.h"
 #include "esp32s3_rom_boot.h"
+#include "boot_guard.h"
 
 // ============================================================================
 // Waveshare ESP32-S3-Touch-LCD-7 (800x480 ST7262 RGB565 + GT911 + CH422G)
@@ -245,9 +246,9 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   cfg.out_color_format = LCD_COLOR_FMT_RGB565;
   cfg.num_fbs = num_fbs;
   cfg.flags.double_fb = (num_fbs >= 2) ? 1 : 0;
-  // Dynamic bounce buffer scaling guarantees >= 667 us anti-glitch DMA cushion at 30/35/40 Hz!
-  // 12MHz -> 10 lines (32 KB), 14MHz -> 12 lines (38.4 KB), 16MHz -> 14 lines (44.8 KB)
-  int bounceLines = (pclk_hz >= 16000000) ? 14 : ((pclk_hz >= 14000000) ? 12 : 10);
+  // Low-level C exact divisor guard: guarantees LCD_V_RES (480) % bounceLines == 0!
+  // 12MHz -> 10 lines (480/10=48), 14MHz -> 12 lines (480/12=40), 16MHz -> 16 lines (480/16=30)
+  int bounceLines = boot_guard_safe_bounce_lines(pclk_hz, LCD_V_RES);
   cfg.bounce_buffer_size_px = bounceLines * LCD_H_RES;
   cfg.dma_burst_size = 64;
 
@@ -269,7 +270,15 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
 
   esp_err_t err = esp_lcd_new_rgb_panel(&cfg, &g_state.panel);
   if (err != ESP_OK) {
-    Serial.printf("[HAL] esp_lcd_new_rgb_panel failed: %d\n", (int)err);
+    // Guaranteed low-level C safe-mode fallback (12MHz / 10 lines) so display NEVER stays black!
+    Serial.printf("[HAL] RGB init failed (%d) at %lu Hz (%d lines) -> Safe-Mode 12MHz/10L\n",
+                  (int)err, (unsigned long)pclk_hz, bounceLines);
+    cfg.timings.pclk_hz = 12000000;
+    cfg.bounce_buffer_size_px = 10 * LCD_H_RES;
+    err = esp_lcd_new_rgb_panel(&cfg, &g_state.panel);
+  }
+  if (err != ESP_OK) {
+    Serial.printf("[HAL] esp_lcd_new_rgb_panel fatal: %d\n", (int)err);
     return false;
   }
   esp_lcd_panel_reset(g_state.panel);
