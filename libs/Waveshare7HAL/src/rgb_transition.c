@@ -53,15 +53,18 @@ void rgb_transition_play(rgb_antitear_t* at,
   const int content_h = h - top_static_rows;
   const size_t top_bytes = (size_t)top_static_rows * (size_t)w * sizeof(uint16_t);
 
-  // Copy static status bar into both FBs once before animating content rows!
+  // Copy static status bar into all hardware FBs once before animating content rows!
   if (top_bytes > 0) {
     memcpy(at->fb0, s_snapNew, top_bytes);
     memcpy(at->fb1, s_snapNew, top_bytes);
+    if (at->triple_fb && at->fb2) {
+      memcpy(at->fb2, s_snapNew, top_bytes);
+    }
   }
 
   for (int f = 1; f < num_frames; f++) {
     int32_t p = ease_out_q10(f, num_frames); // 0..1024
-    uint16_t* dst = (at->front_fb == at->fb0) ? at->fb1 : at->fb0;
+    uint16_t* dst = rgb_antitear_pick_free_fb(at);
 
     if (type == RGB_TRANS_PUSH_LEFT) {
       // New app slides in from right (splitX: w -> 0), old app parallax-shifts left by 0.35x

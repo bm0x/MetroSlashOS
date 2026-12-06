@@ -59,6 +59,7 @@ struct State {
   esp_lcd_panel_handle_t panel = nullptr;
   uint16_t* fb0 = nullptr;
   uint16_t* fb1 = nullptr;
+  uint16_t* fb2 = nullptr;
   rgb_antitear_t antitear = {};
   bool antitear_ok = false;
   SemaphoreHandle_t sd_mutex = nullptr;
@@ -245,9 +246,9 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   cfg.in_color_format  = LCD_COLOR_FMT_RGB565;
   cfg.out_color_format = LCD_COLOR_FMT_RGB565;
   cfg.num_fbs = num_fbs;
-  cfg.flags.double_fb = (num_fbs >= 2) ? 1 : 0;
+  cfg.flags.double_fb = (num_fbs == 2) ? 1 : 0;
   // Low-level C exact divisor guard: guarantees LCD_V_RES (480) % bounceLines == 0!
-  // 12MHz -> 10 lines (480/10=48), 14MHz -> 12 lines (480/12=40), 16MHz -> 16 lines (480/16=30)
+  // 12MHz -> 10L (30Hz), 14MHz -> 12L (35Hz), 16MHz -> 16L (40Hz), 18MHz -> 16L (45Hz)
   int bounceLines = boot_guard_safe_bounce_lines(pclk_hz, LCD_V_RES);
   cfg.bounce_buffer_size_px = bounceLines * LCD_H_RES;
   cfg.dma_burst_size = 64;
@@ -269,10 +270,20 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   cfg.flags.fb_in_psram = 1;
 
   esp_err_t err = esp_lcd_new_rgb_panel(&cfg, &g_state.panel);
+  if (err != ESP_OK && num_fbs >= 3) {
+    Serial.printf("[HAL] Triple-FB init failed (%d) -> retrying Dual-FB\n", (int)err);
+    num_fbs = 2;
+    cfg.num_fbs = 2;
+    cfg.flags.double_fb = 1;
+    err = esp_lcd_new_rgb_panel(&cfg, &g_state.panel);
+  }
   if (err != ESP_OK) {
-    // Guaranteed low-level C safe-mode fallback (12MHz / 10 lines) so display NEVER stays black!
+    // Guaranteed low-level C safe-mode fallback (12MHz / 10 lines / 2-FB) so display NEVER stays black!
     Serial.printf("[HAL] RGB init failed (%d) at %lu Hz (%d lines) -> Safe-Mode 12MHz/10L\n",
                   (int)err, (unsigned long)pclk_hz, bounceLines);
+    num_fbs = 2;
+    cfg.num_fbs = 2;
+    cfg.flags.double_fb = 1;
     cfg.timings.pclk_hz = 12000000;
     cfg.bounce_buffer_size_px = 10 * LCD_H_RES;
     err = esp_lcd_new_rgb_panel(&cfg, &g_state.panel);
@@ -286,18 +297,23 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
 
   void* fb0 = nullptr;
   void* fb1 = nullptr;
-  if (num_fbs >= 2) {
+  void* fb2 = nullptr;
+  if (num_fbs >= 3) {
+    esp_lcd_rgb_panel_get_frame_buffer(g_state.panel, 3, &fb0, &fb1, &fb2);
+  } else if (num_fbs == 2) {
     esp_lcd_rgb_panel_get_frame_buffer(g_state.panel, 2, &fb0, &fb1);
   } else {
     esp_lcd_rgb_panel_get_frame_buffer(g_state.panel, 1, &fb0);
   }
   g_state.fb0 = (uint16_t*)fb0;
   g_state.fb1 = (uint16_t*)fb1;
+  g_state.fb2 = (uint16_t*)fb2;
 
   // Clear framebuffer(s) cleanly to black BEFORE turning on backlight
   if (num_fbs >= 2 && g_state.fb0 && g_state.fb1) {
-    g_state.antitear_ok = rgb_antitear_init(&g_state.antitear, g_state.panel,
-                                            g_state.fb0, g_state.fb1, LCD_H_RES, LCD_V_RES);
+    g_state.antitear_ok = rgb_antitear_init_ex(&g_state.antitear, g_state.panel,
+                                               g_state.fb0, g_state.fb1, g_state.fb2,
+                                               LCD_H_RES, LCD_V_RES);
     rgb_transition_init(LCD_H_RES, LCD_V_RES);
     esp_lcd_panel_draw_bitmap(g_state.panel, 0, 0, LCD_H_RES, LCD_V_RES, g_state.fb0);
   } else if (g_state.fb0) {
@@ -306,8 +322,9 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   }
   delay(40);
   setBacklight(true);
-  Serial.printf("[HAL] RGB 800x480 initialized (num_fbs=%d, pclk=%lu Hz, antitear=%d)\n",
-                num_fbs, (unsigned long)pclk_hz, (int)g_state.antitear_ok);
+  Serial.printf("[HAL] RGB 800x480 initialized (num_fbs=%d, pclk=%lu Hz, bounce=%dL, antitear=%d, triple=%d)\n",
+                num_fbs, (unsigned long)cfg.timings.pclk_hz, bounceLines,
+                (int)g_state.antitear_ok, (int)g_state.antitear.triple_fb);
   return true;
 }
 
@@ -325,6 +342,7 @@ inline void cleanShutdownDisplay() {
     g_state.panel = nullptr;
     g_state.fb0 = nullptr;
     g_state.fb1 = nullptr;
+    g_state.fb2 = nullptr;
   }
   delay(30);
 }

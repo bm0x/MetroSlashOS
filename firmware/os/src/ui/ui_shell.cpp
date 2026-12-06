@@ -89,6 +89,101 @@ static volatile bool s_pendingLockOff = false;
 
 static uint32_t  s_replyTargetId = 0;
 
+// Pure-C 10-Second Safe Display Frequency Trial Modal (v2.3.0)
+static uint8_t   s_trialMhz = 0;
+static lv_obj_t* s_trialOverlay = nullptr;
+static lv_obj_t* s_trialCountLbl = nullptr;
+static uint32_t  s_trialDeadlineMs = 0;
+static int       s_trialLastSec = -1;
+
+static void showDisplayTrialModalNow() {
+  if (s_trialMhz == 0 || s_trialOverlay) return;
+  const auto& th = ThemeEngine::current();
+  int hz = (s_trialMhz == 18) ? 45 : ((s_trialMhz == 16) ? 40 : ((s_trialMhz == 14) ? 35 : 30));
+
+  s_trialOverlay = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(s_trialOverlay, 800, 480);
+  lv_obj_set_pos(s_trialOverlay, 0, 0);
+  lv_obj_set_style_bg_color(s_trialOverlay, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(s_trialOverlay, LV_OPA_80, 0);
+  lv_obj_set_style_border_width(s_trialOverlay, 0, 0);
+  lv_obj_remove_flag(s_trialOverlay, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* card = lv_obj_create(s_trialOverlay);
+  lv_obj_set_size(card, 560, 236);
+  lv_obj_center(card);
+  UIKit::styleFlatBox(card, th.surface, th.accent, 2);
+  lv_obj_set_style_border_width(card, 2, 0);
+  lv_obj_set_style_pad_all(card, 20, 0);
+  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+  char titleBuf[64];
+  snprintf(titleBuf, sizeof(titleBuf), "PRUEBA DE PANTALLA · %d HZ (%u MHZ)", hz, (unsigned)s_trialMhz);
+  lv_obj_t* lt = lv_label_create(card);
+  lv_label_set_text(lt, titleBuf);
+  lv_obj_set_style_text_font(lt, &font_sg_20, 0);
+  lv_obj_set_style_text_color(lt, UIKit::C(th.text), 0);
+  lv_obj_align(lt, LV_ALIGN_TOP_LEFT, 0, 0);
+
+  lv_obj_t* ls = lv_label_create(card);
+  lv_label_set_text(ls, BoardHAL::g_state.antitear.triple_fb
+                        ? "TRIPLE-FB PSRAM ACTIVO · ¿LA IMAGEN SE VE NITIDA Y ESTABLE?"
+                        : "DUAL-FB PSRAM ACTIVO · ¿LA IMAGEN SE VE NITIDA Y ESTABLE?");
+  lv_obj_set_style_text_font(ls, &font_sm_12, 0);
+  lv_obj_set_style_text_color(ls, UIKit::C(th.muted), 0);
+  lv_obj_align(ls, LV_ALIGN_TOP_LEFT, 0, 34);
+
+  s_trialCountLbl = lv_label_create(card);
+  lv_label_set_text(s_trialCountLbl, "REVIRTIENDO AUTOMATICAMENTE EN 10s...");
+  lv_obj_set_style_text_font(s_trialCountLbl, &font_sg_16, 0);
+  lv_obj_set_style_text_color(s_trialCountLbl, UIKit::C(th.accent), 0);
+  lv_obj_align(s_trialCountLbl, LV_ALIGN_TOP_LEFT, 0, 74);
+
+  lv_obj_t* btnOk = lv_btn_create(card);
+  lv_obj_set_size(btnOk, 250, 56);
+  lv_obj_align(btnOk, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+  UIKit::styleFlatBox(btnOk, th.accent, th.accent, 2);
+  lv_obj_t* okL = lv_label_create(btnOk);
+  lv_label_set_text(okL, "CONFIRMAR Y GUARDAR");
+  lv_obj_set_style_text_font(okL, &font_sm_14, 0);
+  lv_obj_set_style_text_color(okL, UIKit::C(0xFFFFFF), 0);
+  lv_obj_center(okL);
+  lv_obj_add_event_cb(btnOk, [](lv_event_t*) {
+    g_cfg.displayMhz = s_trialMhz;
+    g_cfg.save();
+    s_trialMhz = 0;
+    if (s_trialOverlay) {
+      lv_obj_delete(s_trialOverlay);
+      s_trialOverlay = nullptr;
+      s_trialCountLbl = nullptr;
+    }
+    UIKit::showToast("FRECUENCIA DE PANTALLA GUARDADA!");
+  }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* btnRev = lv_btn_create(card);
+  lv_obj_set_size(btnRev, 250, 56);
+  lv_obj_align(btnRev, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+  UIKit::styleFlatBox(btnRev, th.surface2, th.border, 2);
+  lv_obj_t* revL = lv_label_create(btnRev);
+  lv_label_set_text(revL, "REVERTIR AHORA");
+  lv_obj_set_style_text_font(revL, &font_sm_14, 0);
+  lv_obj_set_style_text_color(revL, UIKit::C(th.text), 0);
+  lv_obj_center(revL);
+  lv_obj_add_event_cb(btnRev, [](lv_event_t*) {
+    UIKit::systemReboot();
+  }, LV_EVENT_CLICKED, nullptr);
+
+  s_trialDeadlineMs = millis() + 10000UL;
+  s_trialLastSec = 10;
+}
+
+void startDisplayTrialModal(uint8_t trialMhz) {
+  s_trialMhz = trialMhz;
+  if (s_bootFinished) {
+    showDisplayTrialModalNow();
+  }
+}
+
 bool isScreenOff() {
   return (s_powerState == PowerState::SCREEN_OFF);
 }
@@ -1078,16 +1173,39 @@ void tick() {
         else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 + NVS WEAR-GUARD" : "STORAGE // CMD0 HOT-PLUG + NVS WEAR-GUARD");
         else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "PWR // LOCK SCREEN · DOBLE TOQUE GT911 · OTA");
         else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "BRIDGE // BLE HID · GATT 0xFFF0 · QR YTM");
-        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.1");
+        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.3");
       }
       if (s_bootProgress >= 100) {
         s_bootFinished = true;
         s_lastActivityMs = millis();
         if (s_bootOverlay) { lv_obj_delete(s_bootOverlay); s_bootOverlay = nullptr; }
         navigateInternal(Page::START_TILES, SettingsTab::WIFI, RGB_TRANS_NONE);
+        if (s_trialMhz != 0) {
+          showDisplayTrialModalNow();
+        }
       }
     }
     return;
+  }
+
+  // 0. Pure-C 10-Second Safe Display Trial Countdown (auto-reverts on timeout!)
+  if (s_trialOverlay) {
+    s_lastActivityMs = now;
+    int rem = ((int32_t)(s_trialDeadlineMs - now) > 0)
+                ? (int)((s_trialDeadlineMs - now + 999UL) / 1000UL)
+                : 0;
+    if (rem != s_trialLastSec) {
+      s_trialLastSec = rem;
+      if (s_trialCountLbl) {
+        char cb[64];
+        snprintf(cb, sizeof(cb), "REVIRTIENDO AUTOMATICAMENTE EN %ds...", rem);
+        lv_label_set_text(s_trialCountLbl, cb);
+      }
+    }
+    if (rem <= 0) {
+      Serial.println("[DISPLAY-TRIAL] 10s timeout -> auto-reverting to last safe clock!");
+      UIKit::systemReboot();
+    }
   }
 
   // 1a. Power & Lock Screen State Machine Events

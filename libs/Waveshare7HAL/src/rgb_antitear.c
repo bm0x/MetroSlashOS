@@ -32,32 +32,40 @@ static bool IRAM_ATTR rgb_on_vsync_isr(esp_lcd_panel_handle_t panel,
   return (high_task_woken == pdTRUE);
 }
 
-bool rgb_antitear_init(rgb_antitear_t* ctx,
-                       esp_lcd_panel_handle_t panel,
-                       uint16_t* fb0,
-                       uint16_t* fb1,
-                       uint32_t h_res,
-                       uint32_t v_res) {
+bool rgb_antitear_init_ex(rgb_antitear_t* ctx,
+                          esp_lcd_panel_handle_t panel,
+                          uint16_t* fb0,
+                          uint16_t* fb1,
+                          uint16_t* fb2,
+                          uint32_t h_res,
+                          uint32_t v_res) {
   if (!ctx || !panel || !fb0 || !fb1) return false;
 
   memset(ctx, 0, sizeof(*ctx));
-  ctx->panel    = panel;
-  ctx->fb0      = fb0;
-  ctx->fb1      = fb1;
-  ctx->front_fb = fb0;
-  ctx->captured_fb = fb1;
-  ctx->h_res    = h_res;
-  ctx->v_res    = v_res;
-  ctx->fb_bytes = (size_t)h_res * (size_t)v_res * sizeof(uint16_t);
-  ctx->dirty_y1 = (int32_t)v_res;
-  ctx->dirty_y2 = -1;
-  ctx->capture_only = false;
+  ctx->panel         = panel;
+  ctx->fb0           = fb0;
+  ctx->fb1           = fb1;
+  ctx->fb2           = fb2;
+  ctx->front_fb      = fb0;
+  ctx->prev_front_fb = fb0;
+  ctx->captured_fb   = fb1;
+  ctx->h_res         = h_res;
+  ctx->v_res         = v_res;
+  ctx->fb_bytes      = (size_t)h_res * (size_t)v_res * sizeof(uint16_t);
+  ctx->dirty_y1      = (int32_t)v_res;
+  ctx->dirty_y2      = -1;
+  ctx->capture_only  = false;
+  ctx->triple_fb     = (fb2 != NULL);
 
-  // Clear both PSRAM framebuffers cleanly and write back CPU cache
+  // Clear all PSRAM framebuffers cleanly and write back CPU cache
   memset(fb0, 0, ctx->fb_bytes);
   memset(fb1, 0, ctx->fb_bytes);
   esp_cache_msync(fb0, ctx->fb_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
   esp_cache_msync(fb1, ctx->fb_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+  if (fb2) {
+    memset(fb2, 0, ctx->fb_bytes);
+    esp_cache_msync(fb2, ctx->fb_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+  }
 
   if (!s_guiReadySem) s_guiReadySem = xSemaphoreCreateBinary();
   if (!s_vsyncEndSem) s_vsyncEndSem = xSemaphoreCreateBinary();
@@ -70,6 +78,25 @@ bool rgb_antitear_init(rgb_antitear_t* ctx,
   cbs.on_vsync = rgb_on_vsync_isr;
 
   return (esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, ctx) == ESP_OK);
+}
+
+bool rgb_antitear_init(rgb_antitear_t* ctx,
+                       esp_lcd_panel_handle_t panel,
+                       uint16_t* fb0,
+                       uint16_t* fb1,
+                       uint32_t h_res,
+                       uint32_t v_res) {
+  return rgb_antitear_init_ex(ctx, panel, fb0, fb1, NULL, h_res, v_res);
+}
+
+uint16_t* rgb_antitear_pick_free_fb(rgb_antitear_t* ctx) {
+  if (!ctx) return NULL;
+  if (ctx->triple_fb && ctx->fb2) {
+    if (ctx->fb0 != ctx->front_fb && ctx->fb0 != ctx->prev_front_fb) return ctx->fb0;
+    if (ctx->fb1 != ctx->front_fb && ctx->fb1 != ctx->prev_front_fb) return ctx->fb1;
+    if (ctx->fb2 != ctx->front_fb && ctx->fb2 != ctx->prev_front_fb) return ctx->fb2;
+  }
+  return (ctx->front_fb == ctx->fb0) ? ctx->fb1 : ctx->fb0;
 }
 
 void rgb_antitear_mark_dirty(rgb_antitear_t* ctx, int32_t y1, int32_t y2) {
@@ -88,6 +115,7 @@ void rgb_antitear_set_capture_mode(rgb_antitear_t* ctx, bool enable) {
 
 void rgb_antitear_sync_both_fbs(rgb_antitear_t* ctx, const uint16_t* final_frame) {
   if (!ctx || !final_frame || !ctx->fb0 || !ctx->fb1) return;
+  // Always land on fb0 or fb1 (not fb2) so LVGL 2-FB Direct Mode resumes 100% synced!
   uint16_t* back = (ctx->front_fb == ctx->fb0) ? ctx->fb1 : ctx->fb0;
   if (back != final_frame) {
     memcpy(back, final_frame, ctx->fb_bytes);
@@ -95,11 +123,16 @@ void rgb_antitear_sync_both_fbs(rgb_antitear_t* ctx, const uint16_t* final_frame
   ctx->dirty_y1 = 0;
   ctx->dirty_y2 = (int32_t)ctx->v_res - 1;
   rgb_antitear_commit_frame(ctx, back);
-  // Now old front is back; mirror final_frame into it so both FBs match 100%
+  // Mirror final_frame into the remaining FB(s) so fb0, fb1 (and fb2) all match 100%
   uint16_t* other = (ctx->front_fb == ctx->fb0) ? ctx->fb1 : ctx->fb0;
   if (other != final_frame) {
     memcpy(other, final_frame, ctx->fb_bytes);
     esp_cache_msync(other, ctx->fb_bytes,
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+  }
+  if (ctx->triple_fb && ctx->fb2 && ctx->fb2 != final_frame) {
+    memcpy(ctx->fb2, final_frame, ctx->fb_bytes);
+    esp_cache_msync(ctx->fb2, ctx->fb_bytes,
                     ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
   }
 }
@@ -129,7 +162,8 @@ void rgb_antitear_commit_frame(rgb_antitear_t* ctx, void* completed_fb) {
   ctx->dirty_y1 = (int32_t)ctx->v_res;
   ctx->dirty_y2 = -1;
 
-  // 2. Zero-copy buffer flip inside esp_lcd_panel_rgb (pointer matches fb0 or fb1)
+  // 2. Zero-copy buffer flip inside esp_lcd_panel_rgb (pointer matches fb0, fb1, or fb2)
+  ctx->prev_front_fb = ctx->front_fb;
   esp_lcd_panel_draw_bitmap(ctx->panel, 0, 0, (int)ctx->h_res, (int)ctx->v_res, completed_fb);
   ctx->front_fb = (uint16_t*)completed_fb;
 

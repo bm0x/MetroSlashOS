@@ -85,7 +85,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.2.4 (ANTI-BRICK · WDT)    ");
+  Serial.println("  METROSLASHOS v2.3.0 (TRIPLE-FB · SAFE 10S) ");
   Serial.println("=============================================");
 
   // 1. Low-level C Boot Guard (RTC + NVS boot-loop detection BEFORE Display/LVGL init!)
@@ -94,19 +94,23 @@ void setup() {
     Serial.println("[SAFE-MODE] Consecutive boot failures detected -> forcing safe 12MHz (30Hz)!");
   }
 
-  // 2. Load NVS config early so Display PCLK applies cleanly (auto-clamped to 12MHz in Safe-Mode!)
+  // 2. Load NVS config & consume any one-shot pure-C display trial BEFORE RGB init!
+  //    (trial_mhz is cleared in NVS immediately so any crash/black-screen auto-reverts!)
   g_cfg.load();
+  uint8_t trialMhz = boot_guard_consume_display_trial();
   if (s_safeModeRecovered) {
+    trialMhz = 0;
     g_cfg.displayMhz = 12;
     g_cfg.animStyle = 0;
     g_cfg.save(false);
   }
-  uint32_t pclkHz = (uint32_t)g_cfg.displayMhz * 1000000UL;
-  if (pclkHz < 12000000UL || pclkHz > 16000000UL) pclkHz = 12000000UL;
+  uint8_t activeMhz = (trialMhz != 0) ? trialMhz : g_cfg.displayMhz;
+  uint32_t pclkHz = (uint32_t)activeMhz * 1000000UL;
+  if (pclkHz < 12000000UL || pclkHz > 18000000UL) pclkHz = 12000000UL;
 
-  // 3. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC + MicroSD)
+  // 3. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Triple-FB PSRAM VSYNC + MicroSD)
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(2, pclkHz);
+  BoardHAL::initRGBDisplay(3, pclkHz);
   BoardHAL::initSDCard();
   BoardHAL::startSDHotplugMonitor();
 
@@ -130,15 +134,19 @@ void setup() {
   lv_display_set_flush_cb(s_disp, lvglFlushCb);
   lv_display_set_buffers(s_disp, BoardHAL::g_state.fb0, BoardHAL::g_state.fb1,
                          FB_BYTES, LV_DISPLAY_RENDER_MODE_DIRECT);
-  Serial.printf("[OS] Dual-FB VSYNC Anti-Tearing ready (fb0=%p, fb1=%p)\n",
-                BoardHAL::g_state.fb0, BoardHAL::g_state.fb1);
+  Serial.printf("[OS] %s-FB VSYNC Anti-Tearing ready (fb0=%p, fb1=%p, fb2=%p)\n",
+                BoardHAL::g_state.antitear.triple_fb ? "Triple" : "Dual",
+                BoardHAL::g_state.fb0, BoardHAL::g_state.fb1, BoardHAL::g_state.fb2);
 
   s_indev = lv_indev_create();
   lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(s_indev, lvglTouchReadCb);
 
-  // 4. Bring up UI Shell
+  // 4. Bring up UI Shell (+ 10-second Display Trial confirmation modal if testing new Hz!)
   UIShell::init();
+  if (trialMhz != 0) {
+    UIShell::startDisplayTrialModal(trialMhz);
+  }
   lv_timer_handler();
 
   // 5. Initialize Wi-Fi + BLE 5.0 LE services + BLE HID Media Remote

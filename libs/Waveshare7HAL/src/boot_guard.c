@@ -92,6 +92,33 @@ void boot_guard_os_confirm_healthy(void) {
   }
 }
 
+void boot_guard_set_display_trial(uint8_t trial_mhz) {
+  if (trial_mhz != 12 && trial_mhz != 14 && trial_mhz != 16 && trial_mhz != 18) return;
+  nvs_handle_t h;
+  if (nvs_open("bootcfg", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_set_u8(h, "trial_mhz", trial_mhz);
+    nvs_commit(h);
+    nvs_close(h);
+  }
+}
+
+uint8_t boot_guard_consume_display_trial(void) {
+  uint8_t mhz = 0;
+  nvs_handle_t h;
+  if (nvs_open("bootcfg", NVS_READWRITE, &h) == ESP_OK) {
+    if (nvs_get_u8(h, "trial_mhz", &mhz) == ESP_OK && mhz != 0) {
+      // Clear IMMEDIATELY before display init so any crash/black-screen auto-reverts!
+      nvs_set_u8(h, "trial_mhz", 0);
+      nvs_commit(h);
+    } else {
+      mhz = 0;
+    }
+    nvs_close(h);
+  }
+  if (mhz != 12 && mhz != 14 && mhz != 16 && mhz != 18) return 0;
+  return mhz;
+}
+
 uint8_t boot_guard_recovery_resolve_slot(const esp_partition_t* ota0,
                                          const esp_partition_t* ota1,
                                          bool* out_did_rollback) {

@@ -13,7 +13,9 @@ typedef struct {
   esp_lcd_panel_handle_t panel;
   uint16_t* fb0;
   uint16_t* fb1;
+  uint16_t* fb2;
   uint16_t* front_fb;
+  uint16_t* prev_front_fb;
   uint16_t* captured_fb;
   uint32_t  h_res;
   uint32_t  v_res;
@@ -21,9 +23,16 @@ typedef struct {
   int32_t   dirty_y1;
   int32_t   dirty_y2;
   bool      capture_only;
+  bool      triple_fb;
   volatile uint32_t vsync_count;
   volatile uint32_t swap_count;
 } rgb_antitear_t;
+
+/**
+ * Picks a hardware framebuffer that is guaranteed NOT currently being scanned
+ * by the RGB DMA engine (ideal for tear-free Triple-FB compositing).
+ */
+uint16_t* rgb_antitear_pick_free_fb(rgb_antitear_t* ctx);
 
 /**
  * Enables silent off-screen capture mode so a single lv_refr_now() renders
@@ -44,9 +53,17 @@ void rgb_antitear_sync_both_fbs(rgb_antitear_t* ctx, const uint16_t* final_frame
 void rgb_antitear_mark_dirty(rgb_antitear_t* ctx, int32_t y1, int32_t y2);
 
 /**
- * Attaches IRAM_ATTR hardware VSYNC / frame_buf_complete ISR callbacks to a
- * double-buffered RGB panel (num_fbs == 2) for zero-tearing LVGL Direct Mode.
+ * Attaches IRAM_ATTR hardware VSYNC ISR callbacks to a double- or triple-buffered
+ * RGB panel (fb2 may be NULL for 2-FB mode, or non-NULL for 3-FB PSRAM mode).
  */
+bool rgb_antitear_init_ex(rgb_antitear_t* ctx,
+                          esp_lcd_panel_handle_t panel,
+                          uint16_t* fb0,
+                          uint16_t* fb1,
+                          uint16_t* fb2,
+                          uint32_t h_res,
+                          uint32_t v_res);
+
 bool rgb_antitear_init(rgb_antitear_t* ctx,
                        esp_lcd_panel_handle_t panel,
                        uint16_t* fb0,

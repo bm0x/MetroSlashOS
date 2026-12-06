@@ -33,5 +33,6 @@ void unlockScreen();
 void navigateTo(Page page, SettingsTab tab = SettingsTab::WIFI);
 void navigateBack();
 void applyThemeAndRefresh();
+void startDisplayTrialModal(uint8_t trialMhz);
 
 } // namespace UIShell

@@ -636,20 +636,27 @@ class SettingsApp : public IApp {
       lv_obj_align(ldp, LV_ALIGN_LEFT_MID, 0, 0);
 
       lv_obj_t* hzBtn = lv_btn_create(rowDisp);
-      lv_obj_set_size(hzBtn, 108, 32);
+      lv_obj_set_size(hzBtn, 118, 32);
       lv_obj_align(hzBtn, LV_ALIGN_RIGHT_MID, -138, 0);
       UIKit::styleFlatBox(hzBtn, th.surface2, th.accent, 2);
       lv_obj_t* hzl = lv_label_create(hzBtn);
-      const char* hzTxt = (g_cfg.displayMhz == 16) ? "40 HZ (16M)" : ((g_cfg.displayMhz == 14) ? "35 HZ (14M)" : "30 HZ (12M)");
+      const char* hzTxt = (g_cfg.displayMhz == 18) ? "45 HZ (18M)" :
+                          ((g_cfg.displayMhz == 16) ? "40 HZ (16M)" :
+                          ((g_cfg.displayMhz == 14) ? "35 HZ (14M)" : "30 HZ (12M)"));
       lv_label_set_text(hzl, hzTxt);
       lv_obj_set_style_text_font(hzl, &font_sm_12, 0);
       lv_obj_set_style_text_color(hzl, UIKit::C(th.text), 0);
       lv_obj_center(hzl);
       lv_obj_add_event_cb(hzBtn, [](lv_event_t*) {
-        g_cfg.displayMhz = (g_cfg.displayMhz == 12) ? 14 : ((g_cfg.displayMhz == 14) ? 16 : 12);
-        g_cfg.save();
-        UIKit::showToast("REINICIA PARA APLICAR NUEVA FRECUENCIA HZ");
-        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::APP_CONFIG);
+        uint8_t nextMhz = (g_cfg.displayMhz == 12) ? 14 :
+                          ((g_cfg.displayMhz == 14) ? 16 :
+                          ((g_cfg.displayMhz == 16) ? 18 : 12));
+        // Safe pure-C 10-second trial: never overwrites saved safe clock until confirmed!
+        boot_guard_set_display_trial(nextMhz);
+        UIKit::showToast("PROBANDO NUEVA FRECUENCIA (AUTO-REVERT 10S)...");
+        lv_refr_now(nullptr);
+        delay(350);
+        UIKit::systemReboot();
       }, LV_EVENT_CLICKED, nullptr);
 
       lv_obj_t* anBtn = lv_btn_create(rowDisp);
@@ -673,18 +680,19 @@ class SettingsApp : public IApp {
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "METROSLASHOS v2.2.4");
+      lv_label_set_text(h, "METROSLASHOS v2.3.0");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
       const esp_partition_t* running = esp_ota_get_running_partition();
       char info[420];
       snprintf(info, sizeof(info),
-        "OS    : METROSLASHOS v2.2.4 (%lu HZ · DUAL-FB VSYNC)\n"
+        "OS    : METROSLASHOS v2.3.0 (%lu HZ · %s-FB VSYNC)\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB)\n"
         "REPO  : github.com/bm0x/MetroSlashOS · IP %s",
         (unsigned long)g_osCurrentFps,
+        BoardHAL::g_state.antitear.triple_fb ? "TRIPLE" : "DUAL",
         (unsigned long)ESP.getCpuFreqMHz(),
         (unsigned)(ESP.getFreePsram() / 1024),
         (unsigned)(ESP.getPsramSize() / 1024),

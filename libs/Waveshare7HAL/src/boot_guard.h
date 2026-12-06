@@ -61,6 +61,20 @@ uint8_t boot_guard_recovery_resolve_slot(const esp_partition_t* ota0,
                                          const esp_partition_t* ota1,
                                          bool* out_did_rollback);
 
+/**
+ * Schedules a one-shot safe display clock trial (12/14/16/18 MHz) in NVS
+ * WITHOUT modifying the permanently saved safe clock.
+ */
+void boot_guard_set_display_trial(uint8_t trial_mhz);
+
+/**
+ * Reads any pending one-shot display clock trial and IMMEDIATELY clears it
+ * in NVS BEFORE RGB panel initialization. If the trial crashes or goes black,
+ * the next reset automatically reverts to the last confirmed safe frequency!
+ * Returns 0 if no trial is pending.
+ */
+uint8_t boot_guard_consume_display_trial(void);
+
 #ifdef __cplusplus
 }
 #endif
