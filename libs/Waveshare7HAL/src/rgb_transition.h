@@ -44,6 +44,13 @@ void rgb_transition_play(rgb_antitear_t* at,
                          uint16_t accent_rgb565,
                          int num_frames);
 
+/**
+ * Pure-C glitch-free Boot Shutdown animation (zero LVGL!):
+ * Smooth dual-curtain collapse to a Nothing-Red horizon line -> dot -> pure 0x0000 black,
+ * then flushes all framebuffers and waits 2 full VSYNCs before backlight cutoff.
+ */
+void rgb_transition_play_shutdown(rgb_antitear_t* at, uint16_t accent_rgb565);
+
 #ifdef __cplusplus
 }
 #endif

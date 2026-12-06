@@ -225,9 +225,82 @@ void rgb_transition_play(rgb_antitear_t* at,
     }
 
     rgb_antitear_mark_dirty(at, top_static_rows, h - 1);
-    rgb_antitear_commit_frame(at, dst);
+    rgb_antitear_commit_triple(at, dst);
   }
 
-  // Final frame: mirror s_snapNew into BOTH fb0 and fb1 so LVGL Direct Mode resumes 100% synced!
+  // Final frame: mirror s_snapNew into BOTH fb0 and fb1 (and fb2) so LVGL Direct Mode resumes 100% synced!
   rgb_antitear_sync_both_fbs(at, s_snapNew);
+}
+
+static inline void fill_row_u16(uint16_t* row, int count, uint16_t val) {
+  if (val == 0) {
+    memset(row, 0, (size_t)count * sizeof(uint16_t));
+    return;
+  }
+  uint32_t pair = ((uint32_t)val << 16) | (uint32_t)val;
+  uint32_t* p32 = (uint32_t*)row;
+  int pairs = count >> 1;
+  for (int i = 0; i < pairs; i++) p32[i] = pair;
+  if (count & 1) row[count - 1] = val;
+}
+
+void rgb_transition_play_shutdown(rgb_antitear_t* at, uint16_t accent_rgb565) {
+  if (!at || !at->panel || !at->fb0) return;
+  const int w = (int)at->h_res;
+  const int h = (int)at->v_res;
+  const int halfH = h / 2;
+
+  if (s_snapOld && at->front_fb && s_w == at->h_res && s_h == at->v_res) {
+    memcpy(s_snapOld, at->front_fb, at->fb_bytes);
+
+    // Phase 1 (10 frames): Smooth top & bottom pure-black curtains closing toward center
+    const int closeFrames = 10;
+    for (int f = 1; f <= closeFrames; f++) {
+      int32_t p = ease_out_q10(f, closeFrames);
+      int bandHalf = halfH - (int)((p * (halfH - 2)) >> 10);
+      if (bandHalf < 2) bandHalf = 2;
+      int yTop = halfH - bandHalf;
+      int yBot = halfH + bandHalf;
+
+      uint16_t* dst = rgb_antitear_pick_free_fb(at);
+      if (yTop > 0) {
+        memset(dst, 0, (size_t)yTop * (size_t)w * sizeof(uint16_t));
+      }
+      int visRows = yBot - yTop;
+      if (visRows > 0) {
+        memcpy(dst + yTop * w, s_snapOld + yTop * w,
+               (size_t)visRows * (size_t)w * sizeof(uint16_t));
+      }
+      if (yBot < h) {
+        memset(dst + yBot * w, 0, (size_t)(h - yBot) * (size_t)w * sizeof(uint16_t));
+      }
+      // Crisp 2px Nothing-Red horizon edges
+      if (yTop >= 0 && yTop < h) fill_row_u16(dst + yTop * w, w, accent_rgb565);
+      if (yBot > 0 && yBot < h)  fill_row_u16(dst + (yBot - 1) * w, w, accent_rgb565);
+
+      rgb_antitear_mark_dirty(at, 0, h - 1);
+      rgb_antitear_commit_triple(at, dst);
+    }
+
+    // Phase 2 (6 frames): Horizontal collapse of the center Nothing-Red beam to a dot -> pure black
+    const int dotFrames = 6;
+    for (int f = 1; f <= dotFrames; f++) {
+      int32_t p = ease_out_q10(f, dotFrames);
+      int halfW = (w / 2) - (int)((p * (w / 2)) >> 10);
+      uint16_t* dst = rgb_antitear_pick_free_fb(at);
+      memset(dst, 0, at->fb_bytes);
+      if (halfW > 2) {
+        int x0 = (w / 2) - halfW;
+        int len = halfW * 2;
+        for (int dy = -1; dy <= 1; dy++) {
+          fill_row_u16(dst + (halfH + dy) * w + x0, len, accent_rgb565);
+        }
+      }
+      rgb_antitear_mark_dirty(at, halfH - 4, halfH + 4);
+      rgb_antitear_commit_triple(at, dst);
+    }
+  }
+
+  // Phase 3: Guarantee every hardware FB is pure 0x0000 black & physically scanned 2 VSYNCs!
+  rgb_antitear_blank_all_fbs(at);
 }

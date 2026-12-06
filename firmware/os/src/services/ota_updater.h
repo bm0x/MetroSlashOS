@@ -24,7 +24,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "2.3.0";
+static constexpr const char* CURRENT_VERSION     = "2.5.1";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -41,7 +41,7 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.3.0 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.5.1 · Toca 'BUSCAR OTA'";
 
 inline void ensureMutex() {
   if (!g_statusMutex) g_statusMutex = xSemaphoreCreateMutex();

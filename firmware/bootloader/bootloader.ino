@@ -123,10 +123,18 @@ static inline void fillRect(int x, int y, int w, int h, uint16_t color) {
 }
 
 static inline void presentScreen() {
-  if (BoardHAL::g_state.panel && s_canvas) {
-    esp_lcd_panel_draw_bitmap(BoardHAL::g_state.panel, 0, 0,
-                              BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, s_canvas);
+  if (!BoardHAL::g_state.panel || !s_canvas) return;
+  if (BoardHAL::g_state.antitear_ok) {
+    uint16_t* dst = rgb_antitear_pick_free_fb(&BoardHAL::g_state.antitear);
+    if (dst) {
+      memcpy(dst, s_canvas, (size_t)BoardHAL::LCD_H_RES * (size_t)BoardHAL::LCD_V_RES * sizeof(uint16_t));
+      rgb_antitear_mark_dirty(&BoardHAL::g_state.antitear, 0, BoardHAL::LCD_V_RES - 1);
+      rgb_antitear_commit_frame(&BoardHAL::g_state.antitear, dst);
+      return;
+    }
   }
+  esp_lcd_panel_draw_bitmap(BoardHAL::g_state.panel, 0, 0,
+                            BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, s_canvas);
 }
 
 static inline void drawBorderRect(int x, int y, int w, int h, uint16_t color, int thick = 1) {
@@ -398,9 +406,10 @@ static void bootIntoPartition(const esp_partition_t* part, const char* label) {
   snprintf(msg, sizeof(msg), "INICIANDO %s...", label);
   bootLog("OK", msg, COL_OK);
   drawProgressBar(100, "TRANSFIRIENDO CONTROL AL OS...");
-  delay(250);
+  delay(200);
+  // Shutdown & blank RGB DMA FIRST so esp_ota_set_boot_partition() Flash write causes ZERO glitches!
+  BoardHAL::cleanShutdownDisplay(true, COL_ACCENT);
   esp_ota_set_boot_partition(part);
-  BoardHAL::cleanShutdownDisplay();
   esp_restart();
 }
 
@@ -736,7 +745,7 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
 
   // Header strip
   drawText(24, 16, "METROSLASHOS", 3, COL_TEXT, true);
-  drawText(278, 16, "RECOVERY V2.5", 3, COL_ACCENT, true);
+  drawText(278, 16, "RECOVERY V2.5.1", 3, COL_ACCENT, true);
   fillRect(764, 22, 12, 12, COL_ACCENT);
 
   char sub[112];
@@ -864,10 +873,10 @@ static void runRecoveryLoop() {
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== METROSLASHOS RECOVERY v2.5 (ANTI-BRICK C) ===");
+  Serial.println("\n=== METROSLASHOS RECOVERY v2.5.1 (BOOT SHUTDOWN C) ===");
 
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(1, 12000000); // Rock-solid 12MHz PCLK for Recovery
+  BoardHAL::initRGBDisplay(2, 12000000); // Dual-FB 12MHz PCLK -> enables silky pure-C Boot Shutdown curtain!
   s_canvas = (uint16_t*)heap_caps_calloc(BoardHAL::LCD_H_RES * BoardHAL::LCD_V_RES, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
 
   // Check if OS explicitly requested Recovery Menu
@@ -927,8 +936,8 @@ void setup() {
     bootLog("SYS", "SIN MICROSD - USANDO FLASH INTERNA", COL_MUTED);
   }
 
-  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.5!
-  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.5", COL_CYAN);
+  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.5.1!
+  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.5.1", COL_CYAN);
   int16_t tx = 0, ty = 0;
   for (int i = 0; i < 40; i++) {
     int pct = 20 + (i * 2);

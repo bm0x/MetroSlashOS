@@ -405,18 +405,31 @@ void getFormattedTime(char* timeBuf, size_t tLen, char* dateBuf, size_t dLen, st
   snprintf(dateBuf, dLen, "%s %02d %s %d", DAYS[ti.tm_wday % 7], ti.tm_mday, MONTHS[ti.tm_mon % 12], ti.tm_year + 1900);
 }
 
+static inline uint16_t themeAccent565() {
+  uint32_t hex = ThemeEngine::current().accent;
+  uint8_t r = (uint8_t)((hex >> 16) & 0xFF);
+  uint8_t g = (uint8_t)((hex >> 8) & 0xFF);
+  uint8_t b = (uint8_t)(hex & 0xFF);
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
 void systemReboot() {
-  BoardHAL::cleanShutdownDisplay();
+  // Play pure-C Boot Shutdown curtain -> pure black -> backlight off -> RGB teardown!
+  BoardHAL::cleanShutdownDisplay(true, themeAccent565());
   esp_restart();
 }
 
 void systemPowerOff() {
-  BoardHAL::cleanShutdownDisplay();
+  BoardHAL::cleanShutdownDisplay(true, themeAccent565());
   delay(80);
   esp_deep_sleep_start();
 }
 
 void rebootToRecovery() {
+  // CRITICAL: Run Boot Shutdown & stop RGB DMA FIRST so NVS/OTA Flash writes
+  // NEVER cause SPI1 bus-stall graphical glitches on screen!
+  BoardHAL::cleanShutdownDisplay(true, themeAccent565());
+
   Preferences prefs;
   prefs.begin("bootcfg", false);
   prefs.putBool("enter_rec", true);
@@ -427,7 +440,6 @@ void rebootToRecovery() {
   if (factory) {
     esp_ota_set_boot_partition(factory);
   }
-  BoardHAL::cleanShutdownDisplay();
   esp_restart();
 }
 

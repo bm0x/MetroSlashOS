@@ -320,7 +320,7 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
     memset(g_state.fb0, 0, LCD_H_RES * LCD_V_RES * sizeof(uint16_t));
     esp_lcd_panel_draw_bitmap(g_state.panel, 0, 0, LCD_H_RES, LCD_V_RES, g_state.fb0);
   }
-  delay(40);
+  delay(75); // Ensure >= 2 full pure-black VSYNC frames before backlight turns ON (zero boot flash!)
   setBacklight(true);
   Serial.printf("[HAL] RGB 800x480 initialized (num_fbs=%d, pclk=%lu Hz, bounce=%dL, antitear=%d, triple=%d)\n",
                 num_fbs, (unsigned long)cfg.timings.pclk_hz, bounceLines,
@@ -328,11 +328,24 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   return true;
 }
 
-inline void cleanShutdownDisplay() {
-  // 1. Cut backlight FIRST so user sees clean black instead of floating RGB static
+inline void cleanShutdownDisplay(bool playAnimation = true, uint16_t accentRgb565 = 0xD0C4) {
+  // 1. Play pure-C Boot Shutdown curtain -> pure 0x0000 black across all hardware FBs + 2 VSYNCs!
+  if (g_state.antitear_ok) {
+    if (playAnimation) {
+      rgb_transition_play_shutdown(&g_state.antitear, accentRgb565);
+    } else {
+      rgb_antitear_blank_all_fbs(&g_state.antitear);
+    }
+  } else if (g_state.panel && g_state.fb0) {
+    size_t fbBytes = (size_t)LCD_H_RES * (size_t)LCD_V_RES * sizeof(uint16_t);
+    memset(g_state.fb0, 0, fbBytes);
+    esp_lcd_panel_draw_bitmap(g_state.panel, 0, 0, LCD_H_RES, LCD_V_RES, g_state.fb0);
+    delay(75);
+  }
+  // 2. Cut backlight AFTER TFT glass is physically pure black, wait 130ms for LED cap decay
   setBacklight(false);
-  delay(50);
-  // 2. Stop anti-tearing VSYNC handshake & RGB DMA panel cleanly before reset
+  delay(130);
+  // 3. Stop anti-tearing VSYNC handshake & RGB DMA panel cleanly before Flash/OTA/reset
   if (g_state.antitear_ok) {
     rgb_antitear_deinit(&g_state.antitear);
     g_state.antitear_ok = false;

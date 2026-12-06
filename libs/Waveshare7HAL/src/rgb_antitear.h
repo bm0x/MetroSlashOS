@@ -16,6 +16,8 @@ typedef struct {
   uint16_t* fb2;
   uint16_t* front_fb;
   uint16_t* prev_front_fb;
+  volatile uint16_t* active_dma_fb;
+  volatile uint16_t* queued_fb;
   uint16_t* captured_fb;
   uint32_t  h_res;
   uint32_t  v_res;
@@ -77,6 +79,24 @@ bool rgb_antitear_init(rgb_antitear_t* ctx,
  * VSYNC / bounce-buffer frame-complete ISR confirms the previous buffer is safe.
  */
 void rgb_antitear_commit_frame(rgb_antitear_t* ctx, void* completed_fb);
+
+/**
+ * Triple-buffer mailbox commit for pure-C compositor transitions:
+ * overlaps CPU rendering of frame N+1 with DMA VSYNC latching of frame N
+ * so 40-45 Hz animations never halve to 20-22 FPS!
+ */
+void rgb_antitear_commit_triple(rgb_antitear_t* ctx, void* completed_fb);
+
+/**
+ * Waits cleanly for N hardware VSYNC pulses (0% CPU spin).
+ */
+void rgb_antitear_wait_vsync(rgb_antitear_t* ctx, int count);
+
+/**
+ * Blanks all hardware framebuffers to pure 0x0000 black, flushes D-Cache,
+ * flips to fb0, and waits 2 full VSYNC frames so the TFT glass settles dark.
+ */
+void rgb_antitear_blank_all_fbs(rgb_antitear_t* ctx);
 
 /**
  * Releases synchronization primitives before tearing down the RGB panel.
