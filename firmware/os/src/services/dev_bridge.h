@@ -273,8 +273,8 @@ inline void pollSerial() {
   }
 }
 
-inline String buildDashboardHtml() {
-  return F(R"HTML(<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+inline const char* getDashboardHtmlPtr() {
+  return R"HTML(<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MetroSlashOS · DevBridge Dashboard</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#080808;color:#f2f2f2;font-family:ui-monospace,Consolas,monospace;padding:14px}
@@ -376,7 +376,7 @@ async function run(c){
   setTimeout(()=>{poll();snap();},650);
 }
 poll();setInterval(poll,2500);
-</script></body></html>)HTML");
+</script></body></html>)HTML";
 }
 
 } // namespace DevBridge

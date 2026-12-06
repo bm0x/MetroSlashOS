@@ -333,7 +333,7 @@ inline void startHttpBridgeIfReady() {
   });
 
   g_http.on("/dev", HTTP_GET, []() {
-    g_http.send(200, "text/html; charset=utf-8", DevBridge::buildDashboardHtml());
+    g_http.send_P(200, "text/html; charset=utf-8", DevBridge::getDashboardHtmlPtr());
   });
 
   g_http.on("/api/telemetry", HTTP_GET, []() {
