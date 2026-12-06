@@ -590,8 +590,8 @@ class SettingsApp : public IApp {
       const esp_partition_t* running = esp_ota_get_running_partition();
       char info[480];
       snprintf(info, sizeof(info),
-        "OS       : NOTHING // METRO OS v1.6.1 (STABLE · %lu FPS)\n"
-        "HARDWARE : WAVESHARE ESP32-S3-TOUCH-LCD-7 (800x480 @ 16MHz)\n"
+        "OS       : NOTHING // METRO OS v1.7 (VSYNC DUAL-FB · %lu FPS)\n"
+        "HARDWARE : WAVESHARE ESP32-S3-TOUCH-LCD-7 (800x480 @ 14MHz)\n"
         "CPU      : XTENSA LX7 DUAL-CORE @ %lu MHZ (-O2 + SRAM)\n"
         "MEMORIA  : PSRAM %u / %u KB  ·  HEAP %u KB\n"
         "FLASH    : %u MB (ACTIVA: %s · DUAL OTA A/B)\n"

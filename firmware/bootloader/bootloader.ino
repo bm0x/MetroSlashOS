@@ -201,7 +201,7 @@ static bool waitTap(int16_t& outX, int16_t& outY, uint32_t timeoutMs = 0) {
 static int g_logLine = 0;
 static void drawConsoleFrame(const char* headerRight) {
   fillRect(0, 0, BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, COL_BG);
-  drawText(40, 24, "NOTHING // METRO RECOVERY V2.0", 2, COL_MUTED, false);
+  drawText(40, 24, "NOTHING // METRO RECOVERY V2.1", 2, COL_MUTED, false);
   if (headerRight) drawText(540, 24, headerRight, 2, COL_ACCENT, false);
   fillRect(746, 26, 12, 12, COL_ACCENT);
 
@@ -387,19 +387,20 @@ static void bootIntoPartition(const esp_partition_t* part, const char* label) {
   esp_restart();
 }
 
-// ---- Hardware USB ROM Boot/Download Mode ----
+// ---- Hardware USB/UART Mask ROM Boot/Download Mode (Pure C System Reset) ----
 static void enterUsbBootDownloadMode() {
   drawConsoleFrame("BOOT MODE");
   bootLog("SYS", "PROGRAMANDO REGISTRO RTC FORCE_DOWNLOAD_BOOT", COL_WARN);
-  bootLog("USB", "EL ESP32-S3 ENTRARA EN MODO BOOT/DOWNLOAD ROM", COL_CYAN);
-  bootLog("OK",  "CONECTA POR USB PARA FLASHEAR CON ESPTOOL", COL_OK);
-  drawProgressBar(100, "REINICIANDO EN MODO DOWNLOAD USB...");
-  delay(900);
+  bootLog("ROM", "EJECUTANDO ESP_ROM_SOFTWARE_RESET_SYSTEM()", COL_CYAN);
+  bootLog("USB", "LA PANTALLA SE APAGARA: NORMAL EN MODO ROM", COL_TEXT);
+  bootLog("OK",  "LISTO PARA ESPTOOL POR USB/UART (RESET PARA SALIR)", COL_OK);
+  drawProgressBar(100, "REINICIANDO A MODO DOWNLOAD ROM...");
+  Serial.println("[RECOVERY] Entering ESP32-S3 Mask ROM Download Boot Mode via SW_SYS_RST...");
+  Serial.flush();
+  delay(1600);
 
   BoardHAL::cleanShutdownDisplay();
-  REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
-  delay(50);
-  esp_restart();
+  esp32s3_force_rom_download_boot();
 }
 
 // ---- Confirmation Modal ----
@@ -507,7 +508,7 @@ static void runTouchDigitizerTest() {
 static void runSystemDiagnostics() {
   while (true) {
     fillRect(0, 0, 800, 480, COL_BG);
-    drawText(24, 18, "DIAGNOSTICO DE HARDWARE // RECOVERY V2.0", 2, COL_TEXT, false);
+    drawText(24, 18, "DIAGNOSTICO DE HARDWARE // RECOVERY V2.1", 2, COL_TEXT, false);
     fillRect(764, 20, 12, 12, COL_ACCENT);
     fillRect(24, 44, 752, 1, COL_BORDER);
 
@@ -697,7 +698,7 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
 
   // Header strip
   drawText(24, 16, "NOTHING // METRO", 3, COL_TEXT, true);
-  drawText(336, 16, "RECOVERY V2.0", 3, COL_ACCENT, true);
+  drawText(336, 16, "RECOVERY V2.1", 3, COL_ACCENT, true);
   fillRect(764, 22, 12, 12, COL_ACCENT);
 
   char sub[96];
@@ -803,7 +804,7 @@ static void runRecoveryLoop() {
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== NOTHING // METRO RECOVERY v2.0 ===");
+  Serial.println("\n=== NOTHING // METRO RECOVERY v2.1 ===");
 
   BoardHAL::initExpanderAndTouch();
   BoardHAL::initRGBDisplay(1, 12000000); // Rock-solid 12MHz PCLK for Recovery

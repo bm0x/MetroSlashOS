@@ -25,7 +25,6 @@
 
 static lv_display_t* s_disp = nullptr;
 static lv_indev_t*   s_indev = nullptr;
-static uint8_t*      s_drawBuf = nullptr;
 
 // Live FPS telemetry (exported to UI Shell)
 volatile uint32_t g_osRenderFrames = 0;
@@ -35,12 +34,13 @@ static uint32_t lvglTickCb() {
   return millis();
 }
 
-static void lvglFlushCb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
-  esp_lcd_panel_draw_bitmap(BoardHAL::g_state.panel,
-                            area->x1, area->y1,
-                            area->x2 + 1, area->y2 + 1,
-                            px_map);
+// Pure-C VSYNC Anti-Tearing Direct-Mode Flush Callback:
+// LVGL draws all dirty areas directly into the hidden back-buffer (fb0 or fb1).
+// Only when the entire frame is complete (flush_is_last) do we flush CPU D-Cache,
+// atomically flip the hardware RGB DMA pointer (zero memcpy!), and wait for VSYNC.
+static void lvglFlushCb(lv_display_t* disp, const lv_area_t* /*area*/, uint8_t* px_map) {
   if (lv_display_flush_is_last(disp)) {
+    rgb_antitear_commit_frame(&BoardHAL::g_state.antitear, px_map);
     g_osRenderFrames++;
   }
   lv_display_flush_ready(disp);
@@ -74,12 +74,12 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  NOTHING // METRO OS v1.6.1 (STABLE · -O2) ");
+  Serial.println(" NOTHING // METRO OS v1.7 (VSYNC DUAL-FB)   ");
   Serial.println("=============================================");
 
-  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 800x480 @ 16MHz + MicroSD)
+  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 14MHz + MicroSD)
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(1, 16000000);
+  BoardHAL::initRGBDisplay(2, 14000000);
   BoardHAL::initSDCard();
   BoardHAL::startSDHotplugMonitor();
 
@@ -92,23 +92,17 @@ void setup() {
     ThemeEngine::tryLoadSDThemeOverride();
   }
 
-  // 3. Initialize LVGL v9.2.2 with FAST INTERNAL SRAM partial buffer (~62.5 KB)
+  // 3. Initialize LVGL v9.2.2 in ZERO-TEARING DIRECT MODE over Hardware Dual Framebuffers!
   lv_init();
   lv_tick_set_cb(lvglTickCb);
 
-  constexpr uint32_t BUF_LINES = 32; // 800 * 32 * 2 = 51.2 KB in internal SRAM (paired with 16-line RGB bounce buffers)
-  constexpr uint32_t BUF_BYTES = BoardHAL::LCD_H_RES * BUF_LINES * sizeof(uint16_t);
-  s_drawBuf = (uint8_t*)heap_caps_malloc(BUF_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!s_drawBuf) {
-    Serial.println("[OS] Fallback: allocating LVGL draw buffer in PSRAM");
-    s_drawBuf = (uint8_t*)heap_caps_malloc(BUF_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  } else {
-    Serial.printf("[OS] Fast Internal SRAM LVGL draw buffer ready (%u bytes)\n", (unsigned)BUF_BYTES);
-  }
-
+  constexpr uint32_t FB_BYTES = BoardHAL::LCD_H_RES * BoardHAL::LCD_V_RES * sizeof(uint16_t);
   s_disp = lv_display_create(BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES);
   lv_display_set_flush_cb(s_disp, lvglFlushCb);
-  lv_display_set_buffers(s_disp, s_drawBuf, nullptr, BUF_BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_set_buffers(s_disp, BoardHAL::g_state.fb0, BoardHAL::g_state.fb1,
+                         FB_BYTES, LV_DISPLAY_RENDER_MODE_DIRECT);
+  Serial.printf("[OS] Dual-FB VSYNC Anti-Tearing ready (fb0=%p, fb1=%p)\n",
+                BoardHAL::g_state.fb0, BoardHAL::g_state.fb1);
 
   s_indev = lv_indev_create();
   lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);

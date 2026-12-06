@@ -1,0 +1,93 @@
+#include "rgb_antitear.h"
+#include "esp_cache.h"
+#include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include <string.h>
+
+// Race-free Espressif 2-semaphore VSYNC handshake:
+//  1. GUI finishes rendering into hidden back-buffer (fb0 or fb1)
+//  2. CPU D-Cache writeback flushes dirty lines to 80MHz Octal PSRAM
+//  3. esp_lcd_panel_draw_bitmap() queues zero-copy pointer flip
+//  4. GUI signals s_guiReadySem and waits on s_vsyncEndSem
+//  5. Next hardware VSYNC ISR sees s_guiReadySem, latches new FB, gives s_vsyncEndSem
+static SemaphoreHandle_t s_guiReadySem = NULL;
+static SemaphoreHandle_t s_vsyncEndSem = NULL;
+static rgb_antitear_t*   s_activeCtx   = NULL;
+
+static bool IRAM_ATTR rgb_on_vsync_isr(esp_lcd_panel_handle_t panel,
+                                       const esp_lcd_rgb_panel_event_data_t* edata,
+                                       void* user_ctx) {
+  (void)panel;
+  (void)edata;
+  rgb_antitear_t* ctx = (rgb_antitear_t*)user_ctx;
+  if (ctx) ctx->vsync_count++;
+
+  BaseType_t high_task_woken = pdFALSE;
+  if (s_guiReadySem && s_vsyncEndSem) {
+    if (xSemaphoreTakeFromISR(s_guiReadySem, &high_task_woken) == pdTRUE) {
+      xSemaphoreGiveFromISR(s_vsyncEndSem, &high_task_woken);
+    }
+  }
+  return (high_task_woken == pdTRUE);
+}
+
+bool rgb_antitear_init(rgb_antitear_t* ctx,
+                       esp_lcd_panel_handle_t panel,
+                       uint16_t* fb0,
+                       uint16_t* fb1,
+                       uint32_t h_res,
+                       uint32_t v_res) {
+  if (!ctx || !panel || !fb0 || !fb1) return false;
+
+  memset(ctx, 0, sizeof(*ctx));
+  ctx->panel    = panel;
+  ctx->fb0      = fb0;
+  ctx->fb1      = fb1;
+  ctx->h_res    = h_res;
+  ctx->v_res    = v_res;
+  ctx->fb_bytes = (size_t)h_res * (size_t)v_res * sizeof(uint16_t);
+
+  // Clear both PSRAM framebuffers cleanly and write back CPU cache
+  memset(fb0, 0, ctx->fb_bytes);
+  memset(fb1, 0, ctx->fb_bytes);
+  esp_cache_msync(fb0, ctx->fb_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+  esp_cache_msync(fb1, ctx->fb_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+
+  if (!s_guiReadySem) s_guiReadySem = xSemaphoreCreateBinary();
+  if (!s_vsyncEndSem) s_vsyncEndSem = xSemaphoreCreateBinary();
+  if (s_guiReadySem) xSemaphoreTake(s_guiReadySem, 0);
+  if (s_vsyncEndSem) xSemaphoreTake(s_vsyncEndSem, 0);
+  s_activeCtx = ctx;
+
+  esp_lcd_rgb_panel_event_callbacks_t cbs;
+  memset(&cbs, 0, sizeof(cbs));
+  cbs.on_vsync = rgb_on_vsync_isr;
+
+  return (esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, ctx) == ESP_OK);
+}
+
+void rgb_antitear_commit_frame(rgb_antitear_t* ctx, void* completed_fb) {
+  if (!ctx || !ctx->panel || !completed_fb) return;
+
+  // 1. Flush CPU Data Cache -> Octal PSRAM so GDMA never reads stale cache lines
+  esp_cache_msync(completed_fb, ctx->fb_bytes,
+                  ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+
+  // 2. Zero-copy buffer flip inside esp_lcd_panel_rgb (pointer matches fb0 or fb1)
+  esp_lcd_panel_draw_bitmap(ctx->panel, 0, 0, (int)ctx->h_res, (int)ctx->v_res, completed_fb);
+
+  // 3. Synchronize with next hardware VSYNC so LVGL never writes into active front-buffer
+  if (s_guiReadySem && s_vsyncEndSem) {
+    xSemaphoreTake(s_vsyncEndSem, 0); // Clear any stale token
+    xSemaphoreGive(s_guiReadySem);
+    xSemaphoreTake(s_vsyncEndSem, pdMS_TO_TICKS(60));
+  }
+  ctx->swap_count++;
+}
+
+void rgb_antitear_deinit(rgb_antitear_t* ctx) {
+  if (s_guiReadySem) xSemaphoreTake(s_guiReadySem, 0);
+  if (s_vsyncEndSem) xSemaphoreGive(s_vsyncEndSem);
+  if (s_activeCtx == ctx) s_activeCtx = NULL;
+}

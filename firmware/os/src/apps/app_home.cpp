@@ -111,7 +111,7 @@ public:
                     [](lv_event_t*) { UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::BLUETOOTH); });
 
     UIKit::createMetroTile(grid, 330, 302, 224, 128, th.surface, th.border,
-                    "METRONET // v1.6.1", "Navegador", "HTML · XML · RSS · SD", nullptr,
+                    "METRONET // v1.7", "Navegador", "HTML · XML · RSS · SD", nullptr,
                     [](lv_event_t*) { UIShell::navigateTo(UIShell::Page::WEB_BROWSER); });
 
     // ---- COLUMN 3 (x=566, w=220): Temas, Ajustes + Notas, Sistema + Lista Apps ----

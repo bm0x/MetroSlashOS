@@ -1,0 +1,48 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_rgb.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+  esp_lcd_panel_handle_t panel;
+  uint16_t* fb0;
+  uint16_t* fb1;
+  uint32_t  h_res;
+  uint32_t  v_res;
+  size_t    fb_bytes;
+  volatile uint32_t vsync_count;
+  volatile uint32_t swap_count;
+} rgb_antitear_t;
+
+/**
+ * Attaches IRAM_ATTR hardware VSYNC / frame_buf_complete ISR callbacks to a
+ * double-buffered RGB panel (num_fbs == 2) for zero-tearing LVGL Direct Mode.
+ */
+bool rgb_antitear_init(rgb_antitear_t* ctx,
+                       esp_lcd_panel_handle_t panel,
+                       uint16_t* fb0,
+                       uint16_t* fb1,
+                       uint32_t h_res,
+                       uint32_t v_res);
+
+/**
+ * Performs CPU D-Cache writeback (C2M) for the completed PSRAM framebuffer,
+ * queues a zero-copy atomic DMA buffer flip, and blocks until the hardware
+ * VSYNC / bounce-buffer frame-complete ISR confirms the previous buffer is safe.
+ */
+void rgb_antitear_commit_frame(rgb_antitear_t* ctx, void* completed_fb);
+
+/**
+ * Releases synchronization primitives before tearing down the RGB panel.
+ */
+void rgb_antitear_deinit(rgb_antitear_t* ctx);
+
+#ifdef __cplusplus
+}
+#endif

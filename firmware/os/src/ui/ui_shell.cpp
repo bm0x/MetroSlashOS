@@ -132,7 +132,7 @@ static void toggleActionDrawer() {
 
   char statBuf[220];
   snprintf(statBuf, sizeof(statBuf),
-           "NOTHING-METRO v1.6.1 // %lu FPS  ·  PSRAM LIBRE: %u KB  ·  SRAM: %u KB\n"
+           "NOTHING-METRO v1.7 // %lu FPS (VSYNC) · PSRAM: %u KB · SRAM: %u KB\n"
            "RED // IP: %s  ·  MICROSD: %s (%llu MB)",
            (unsigned long)g_osCurrentFps,
            (unsigned)(ESP.getFreePsram() / 1024),
@@ -244,7 +244,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "NOTHING // METRO OS v1.6.1  ·  MODULAR SHELL · HOT-PLUG SD");
+  lv_label_set_text(topTag, "NOTHING // METRO OS v1.7  ·  VSYNC DUAL-FB · MODULAR");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
@@ -277,7 +277,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO NÚCLEO MODULAR v1.6.1...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO MOTOR ANTI-TEARING v1.7...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, UIKit::C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -381,10 +381,10 @@ void tick() {
         lv_label_set_text(s_bootPctLbl, pb);
       }
       if (s_bootStepLbl) {
-        if (s_bootProgress < 25)      lv_label_set_text(s_bootStepLbl, "HAL // 800x480 @ 16MHZ · BOUNCE DMA OK");
-        else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD HOT-PLUG ACTIVO" : "STORAGE // MONITOR HOT-PLUG SD LISTO");
+        if (s_bootProgress < 25)      lv_label_set_text(s_bootStepLbl, "HAL // DUAL-FB VSYNC @ 14MHZ · CACHE OK");
+        else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 HOT-PLUG ACTIVO" : "STORAGE // CMD0 HOT-PLUG SD LISTO");
         else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "APPS // CARGANDO GESTOR MODULAR IAPP");
-        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "NET // WI-FI · BLE 5.0 · METRONET v1.6.1");
+        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "NET // WI-FI · BLE 5.0 · METRONET v1.7");
         else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METRO START SCREEN");
       }
       if (s_bootProgress >= 100) {
