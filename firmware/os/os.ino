@@ -56,6 +56,7 @@ static void lvglTouchReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
     lastReadMs = now;
     int16_t tx = 0, ty = 0;
     if (BoardHAL::readTouch(tx, ty)) {
+      BoardHAL::markUiBusy(350);
       lastPressed = true;
       lastX = tx;
       lastY = ty;
@@ -72,14 +73,15 @@ static void lvglTouchReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
 void setup() {
   Serial.begin(115200);
   delay(120);
-  Serial.println("\n==========================================");
-  Serial.println("  NOTHING // METRO OS v1.5 (30+ FPS)     ");
-  Serial.println("==========================================");
+  Serial.println("\n=============================================");
+  Serial.println("  NOTHING // METRO OS v1.6.1 (STABLE · -O2) ");
+  Serial.println("=============================================");
 
-  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 800x480 @ 18MHz + MicroSD)
+  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 800x480 @ 16MHz + MicroSD)
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(1, 18000000);
+  BoardHAL::initRGBDisplay(1, 16000000);
   BoardHAL::initSDCard();
+  BoardHAL::startSDHotplugMonitor();
 
   // 2. Load persistent OS configuration (NVS), PIM (Calendar/Notes), & Web bookmarks
   g_cfg.load();
@@ -94,7 +96,7 @@ void setup() {
   lv_init();
   lv_tick_set_cb(lvglTickCb);
 
-  constexpr uint32_t BUF_LINES = 40; // 800 * 40 * 2 = 64,000 bytes in ultra-fast internal SRAM!
+  constexpr uint32_t BUF_LINES = 32; // 800 * 32 * 2 = 51.2 KB in internal SRAM (paired with 16-line RGB bounce buffers)
   constexpr uint32_t BUF_BYTES = BoardHAL::LCD_H_RES * BUF_LINES * sizeof(uint16_t);
   s_drawBuf = (uint8_t*)heap_caps_malloc(BUF_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!s_drawBuf) {

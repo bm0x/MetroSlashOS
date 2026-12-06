@@ -46,15 +46,32 @@ struct State {
   uint8_t exio_state = EXIO_TP_RST | EXIO_LCD_BL | EXIO_LCD_RST | EXIO_SD_CS; // USB_SEL=0, SD_CS=1
   uint8_t gt911_addr = 0x5D;
   bool gt911_ok = false;
-  bool sd_ok = false;
+  volatile bool sd_ok = false;
+  volatile bool sd_event_changed = false;
+  volatile uint32_t ui_busy_until_ms = 0;
+  bool spi_inited = false;
   uint64_t sd_total_mb = 0;
   uint64_t sd_used_mb = 0;
   esp_lcd_panel_handle_t panel = nullptr;
   uint16_t* fb0 = nullptr;
   uint16_t* fb1 = nullptr;
+  SemaphoreHandle_t sd_mutex = nullptr;
+  SemaphoreHandle_t i2c_mutex = nullptr;
 };
 
 inline State g_state;
+
+inline void ensureHALMutexes() {
+  if (!g_state.sd_mutex)  g_state.sd_mutex  = xSemaphoreCreateRecursiveMutex();
+  if (!g_state.i2c_mutex) g_state.i2c_mutex = xSemaphoreCreateRecursiveMutex();
+}
+
+inline void markUiBusy(uint32_t durationMs = 300) {
+  uint32_t until = millis() + durationMs;
+  if ((int32_t)(until - g_state.ui_busy_until_ms) > 0) {
+    g_state.ui_busy_until_ms = until;
+  }
+}
 
 inline bool i2cProbe(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -101,6 +118,7 @@ inline void setBacklight(bool on) {
 }
 
 inline bool initExpanderAndTouch() {
+  ensureHALMutexes();
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, 400000);
   delay(20);
 
@@ -150,17 +168,25 @@ inline bool initExpanderAndTouch() {
 
 inline bool readTouch(int16_t& x, int16_t& y) {
   if (!g_state.gt911_ok) return false;
+  if (g_state.i2c_mutex && xSemaphoreTakeRecursive(g_state.i2c_mutex, pdMS_TO_TICKS(5)) != pdTRUE) return false;
 
   // Read GT911 status register 0x814E
   Wire.beginTransmission(g_state.gt911_addr);
   Wire.write(0x81);
   Wire.write(0x4E);
-  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.endTransmission(false) != 0) {
+    if (g_state.i2c_mutex) xSemaphoreGiveRecursive(g_state.i2c_mutex);
+    return false;
+  }
 
-  if (Wire.requestFrom((int)g_state.gt911_addr, 1) != 1) return false;
+  if (Wire.requestFrom((int)g_state.gt911_addr, 1) != 1) {
+    if (g_state.i2c_mutex) xSemaphoreGiveRecursive(g_state.i2c_mutex);
+    return false;
+  }
   uint8_t status = Wire.read();
 
   if ((status & 0x80) == 0) {
+    if (g_state.i2c_mutex) xSemaphoreGiveRecursive(g_state.i2c_mutex);
     return false;
   }
 
@@ -191,6 +217,7 @@ inline bool readTouch(int16_t& x, int16_t& y) {
   Wire.write(0x00);
   Wire.endTransmission();
 
+  if (g_state.i2c_mutex) xSemaphoreGiveRecursive(g_state.i2c_mutex);
   return pressed;
 }
 
@@ -212,7 +239,7 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   cfg.in_color_format  = LCD_COLOR_FMT_RGB565;
   cfg.out_color_format = LCD_COLOR_FMT_RGB565;
   cfg.num_fbs = num_fbs;
-  cfg.bounce_buffer_size_px = 10 * LCD_H_RES;
+  cfg.bounce_buffer_size_px = 16 * LCD_H_RES;
   cfg.dma_burst_size = 64;
 
   cfg.hsync_gpio_num = (gpio_num_t)46;
@@ -275,25 +302,96 @@ inline void cleanShutdownDisplay() {
 }
 
 inline bool initSDCard() {
+  ensureHALMutexes();
+  if (g_state.sd_mutex) xSemaphoreTakeRecursive(g_state.sd_mutex, portMAX_DELAY);
+  if (g_state.i2c_mutex) xSemaphoreTakeRecursive(g_state.i2c_mutex, portMAX_DELAY);
+
   // Pull EXIO4 (SD_CS) LOW via I2C expander so the SD card is selected on SPI
   expanderSetBit(EXIO_SD_CS, false);
-  delay(15);
+  delay(10);
 
-  SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, -1);
-  // Use CS = -1 because CS is held LOW via CH422G EXIO4
-  if (!SD.begin(-1, SPI, 16000000)) {
-    Serial.println("[HAL] MicroSD not mounted (no card or unsupported format)");
+  if (g_state.i2c_mutex) xSemaphoreGiveRecursive(g_state.i2c_mutex);
+
+  if (!g_state.spi_inited) {
+    SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, -1);
+    g_state.spi_inited = true;
+  }
+  bool ok = SD.begin(-1, SPI, 10000000);
+  if (ok && SD.cardType() != CARD_NONE) {
+    g_state.sd_ok = true;
+    g_state.sd_total_mb = SD.cardSize() / (1024ULL * 1024ULL);
+    g_state.sd_used_mb  = 0; // Fast mount without walking huge FAT tables
+    Serial.printf("[HAL] MicroSD mounted (%llu MB)\n", (unsigned long long)g_state.sd_total_mb);
+  } else {
+    SD.end();
     g_state.sd_ok = false;
-    return false;
+    g_state.sd_total_mb = 0;
+    g_state.sd_used_mb = 0;
+    Serial.println("[HAL] MicroSD not detected");
   }
 
-  g_state.sd_ok = true;
-  g_state.sd_total_mb = SD.totalBytes() / (1024ULL * 1024ULL);
-  g_state.sd_used_mb  = SD.usedBytes()  / (1024ULL * 1024ULL);
-  Serial.printf("[HAL] MicroSD mounted: %llu MB used / %llu MB total\n",
-                (unsigned long long)g_state.sd_used_mb,
-                (unsigned long long)g_state.sd_total_mb);
-  return true;
+  if (g_state.sd_mutex) xSemaphoreGiveRecursive(g_state.sd_mutex);
+  return g_state.sd_ok;
+}
+
+// Live Hot-Plug check (safe to run periodically on Core 0 without blocking LVGL!)
+inline bool checkSDHotplug() {
+  ensureHALMutexes();
+  // Never disturb SPI/I2C while user is touching or a Metro transition animation is running
+  if ((int32_t)(millis() - g_state.ui_busy_until_ms) < 0) return false;
+  if (g_state.sd_mutex && xSemaphoreTakeRecursive(g_state.sd_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
+    return false; // SD busy (e.g. WebEngine or PIM writing)
+  }
+
+  bool changed = false;
+  if (g_state.sd_ok) {
+    // Verify card still responds on SPI by opening root directory
+    File root = SD.open("/");
+    bool alive = (bool)root;
+    if (root) root.close();
+    if (!alive || SD.cardType() == CARD_NONE) {
+      SD.end();
+      g_state.sd_ok = false;
+      g_state.sd_total_mb = 0;
+      g_state.sd_event_changed = true;
+      changed = true;
+      Serial.println("[HAL] MicroSD REMOVED (hot-unplug)");
+    }
+  } else {
+    // Attempt lightweight mount probe (SPI initialized once; EXIO_SD_CS stays LOW)
+    if (!g_state.spi_inited) {
+      if (g_state.i2c_mutex && xSemaphoreTakeRecursive(g_state.i2c_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        expanderSetBit(EXIO_SD_CS, false);
+        xSemaphoreGiveRecursive(g_state.i2c_mutex);
+      }
+      SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, -1);
+      g_state.spi_inited = true;
+    }
+    if (SD.begin(-1, SPI, 10000000) && SD.cardType() != CARD_NONE) {
+      g_state.sd_ok = true;
+      g_state.sd_total_mb = SD.cardSize() / (1024ULL * 1024ULL);
+      g_state.sd_event_changed = true;
+      changed = true;
+      Serial.printf("[HAL] MicroSD INSERTED (hot-plug, %llu MB)\n", (unsigned long long)g_state.sd_total_mb);
+    } else {
+      SD.end();
+    }
+  }
+
+  if (g_state.sd_mutex) xSemaphoreGiveRecursive(g_state.sd_mutex);
+  return changed;
+}
+
+inline void sdHotplugTask(void*) {
+  while (true) {
+    vTaskDelay(pdMS_TO_TICKS(4000));
+    checkSDHotplug();
+  }
+}
+
+inline void startSDHotplugMonitor() {
+  ensureHALMutexes();
+  xTaskCreatePinnedToCore(sdHotplugTask, "sd_hotplug", 4096, nullptr, 1, nullptr, 0);
 }
 
 } // namespace BoardHAL

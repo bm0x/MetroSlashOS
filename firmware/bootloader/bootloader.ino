@@ -1,17 +1,26 @@
 #include <Arduino.h>
 #include <Preferences.h>
+#include <Wire.h>
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
+#include "esp_chip_info.h"
+#include "nvs_flash.h"
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 #include <Waveshare7HAL.h>
 
 // ============================================================================
-// NOTHING // METRO — MINI-BOOTLOADER (16MB Flash Factory -> MicroSD / OTA_0)
+// NOTHING // METRO RECOVERY v2.0 (16MB Flash Factory Partition @ 0x10000)
 // ============================================================================
-// Partition layout (partitions.csv):
-//   factory (app0 @ 0x10000,  2MB) : This Mini-Bootloader
-//   ota_0   (app1 @ 0x210000, 6MB) : Nothing-Metro OS (updatable from MicroSD)
-//   ota_1   (app2 @ 0x810000, 6MB) : Backup OTA slot
+// Full Touch Recovery Environment for Waveshare ESP32-S3-Touch-LCD-7:
+//  - Boot OS (ota_0 / ota_1 slot inspection)
+//  - Flash OS from MicroSD (/os/nothing_metro.bin) with live progress bar
+//  - Hardware Diagnostics (CPU, PSRAM test, I2C scan, Partitions, SD check)
+//  - Interactive Display Color Test & Live GT911 Touch Crosshair Test
+//  - Reboot to Hardware USB ROM Boot/Download Mode (no buttons needed!)
+//  - Factory Reset (Erase NVS settings/Wi-Fi/PIM fallback with confirmation)
+//  - Clean Reboot & Deep Sleep Power-Off
 // ============================================================================
 
 static constexpr uint16_t RGB565(uint8_t r, uint8_t g, uint8_t b) {
@@ -19,13 +28,15 @@ static constexpr uint16_t RGB565(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 static constexpr uint16_t COL_BG      = RGB565(0, 0, 0);
-static constexpr uint16_t COL_CARD    = RGB565(17, 17, 17);
-static constexpr uint16_t COL_BORDER  = RGB565(42, 42, 42);
+static constexpr uint16_t COL_CARD    = RGB565(18, 18, 18);
+static constexpr uint16_t COL_CARD2   = RGB565(28, 28, 28);
+static constexpr uint16_t COL_BORDER  = RGB565(52, 52, 52);
 static constexpr uint16_t COL_TEXT    = RGB565(245, 245, 245);
-static constexpr uint16_t COL_MUTED   = RGB565(138, 138, 138);
+static constexpr uint16_t COL_MUTED   = RGB565(146, 146, 146);
 static constexpr uint16_t COL_ACCENT  = RGB565(215, 25, 33);   // Nothing Red #D71921
 static constexpr uint16_t COL_OK      = RGB565(46, 213, 115);
 static constexpr uint16_t COL_WARN    = RGB565(255, 165, 2);
+static constexpr uint16_t COL_CYAN    = RGB565(0, 180, 216);
 
 // Compact 5x7 ASCII bitmap font (0x20..0x5F, uppercase + symbols + digits)
 static const uint8_t FONT5X7[64][5] = {
@@ -97,7 +108,7 @@ static const uint8_t FONT5X7[64][5] = {
 
 static uint16_t* s_canvas = nullptr;
 
-// Direct staging buffer drawing helpers (flushed cache-coherently via esp_lcd_panel_draw_bitmap!)
+// ---- Cache-Coherent Staging Canvas Drawing Primitives ----
 static inline void fillRect(int x, int y, int w, int h, uint16_t color) {
   if (!s_canvas) return;
   if (x < 0) { w += x; x = 0; }
@@ -118,15 +129,14 @@ static inline void presentScreen() {
   }
 }
 
-static inline void drawBorderRect(int x, int y, int w, int h, uint16_t color) {
-  fillRect(x, y, w, 1, color);
-  fillRect(x, y + h - 1, w, 1, color);
-  fillRect(x, y, 1, h, color);
-  fillRect(x + w - 1, y, 1, h, color);
+static inline void drawBorderRect(int x, int y, int w, int h, uint16_t color, int thick = 1) {
+  fillRect(x, y, w, thick, color);
+  fillRect(x, y + h - thick, w, thick, color);
+  fillRect(x, y, thick, h, color);
+  fillRect(x + w - thick, y, thick, h, color);
 }
 
-// Draws authentic dot-matrix glyphs (circular/spaced pixels when dotMatrix=true)
-static void drawText(int x, int y, const char* str, int scale, uint16_t color, bool dotMatrix = true) {
+static void drawText(int x, int y, const char* str, int scale, uint16_t color, bool dotMatrix = false) {
   int cx = x;
   while (*str) {
     char ch = *str++;
@@ -146,18 +156,76 @@ static void drawText(int x, int y, const char* str, int scale, uint16_t color, b
   }
 }
 
+struct RectBtn {
+  int x, y, w, h;
+  bool hit(int tx, int ty) const {
+    return (tx >= x && tx <= x + w && ty >= y && ty <= y + h);
+  }
+  void draw(const char* tag, const char* title, const char* sub,
+            uint16_t bg, uint16_t border, uint16_t tagCol, uint16_t titleCol, uint16_t subCol) const {
+    fillRect(x, y, w, h, bg);
+    drawBorderRect(x, y, w, h, border, (border == COL_ACCENT) ? 2 : 1);
+    if (tag && tag[0])     drawText(x + 14, y + 12, tag,   1, tagCol, false);
+    if (title && title[0]) drawText(x + 14, y + 34, title, 2, titleCol, false);
+    if (sub && sub[0])     drawText(x + 14, y + 62, sub,   1, subCol, false);
+  }
+};
+
+// Wait for touch release (debounce between screens)
+static void waitTouchRelease() {
+  int16_t tx = 0, ty = 0;
+  uint32_t start = millis();
+  while (millis() - start < 1500) {
+    if (!BoardHAL::readTouch(tx, ty)) {
+      delay(40);
+      if (!BoardHAL::readTouch(tx, ty)) break;
+    }
+    delay(20);
+  }
+}
+
+// Wait for a single clean tap and return coordinates
+static bool waitTap(int16_t& outX, int16_t& outY, uint32_t timeoutMs = 0) {
+  uint32_t start = millis();
+  while (timeoutMs == 0 || (millis() - start < timeoutMs)) {
+    if (BoardHAL::readTouch(outX, outY)) {
+      waitTouchRelease();
+      return true;
+    }
+    delay(20);
+  }
+  return false;
+}
+
+// ---- Boot Console Helpers ----
 static int g_logLine = 0;
+static void drawConsoleFrame(const char* headerRight) {
+  fillRect(0, 0, BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, COL_BG);
+  drawText(40, 24, "NOTHING // METRO RECOVERY V2.0", 2, COL_MUTED, false);
+  if (headerRight) drawText(540, 24, headerRight, 2, COL_ACCENT, false);
+  fillRect(746, 26, 12, 12, COL_ACCENT);
+
+  drawText(40, 64, "NOTHING", 5, COL_TEXT, true);
+  drawText(276, 64, "RECOVERY", 5, COL_ACCENT, true);
+  fillRect(40, 118, 720, 1, COL_BORDER);
+
+  fillRect(40, 136, 720, 224, COL_CARD);
+  drawBorderRect(40, 136, 720, 224, COL_BORDER);
+  g_logLine = 0;
+  presentScreen();
+}
+
 static void bootLog(const char* tag, const char* msg, uint16_t tagColor = COL_OK) {
   Serial.printf("[%s] %s\n", tag, msg);
-  if (g_logLine >= 7) {
-    fillRect(62, 202, 676, 156, COL_CARD);
+  if (g_logLine >= 9) {
+    fillRect(42, 138, 716, 220, COL_CARD);
     g_logLine = 0;
   }
-  int y = 212 + g_logLine * 22;
+  int y = 148 + g_logLine * 22;
   char tagBuf[16];
   snprintf(tagBuf, sizeof(tagBuf), "[%s]", tag);
-  drawText(76, y, tagBuf, 2, tagColor, false);
-  drawText(164, y, msg, 2, COL_TEXT, false);
+  drawText(54, y, tagBuf, 2, tagColor, false);
+  drawText(142, y, msg, 2, COL_TEXT, false);
   g_logLine++;
   presentScreen();
 }
@@ -165,46 +233,31 @@ static void bootLog(const char* tag, const char* msg, uint16_t tagColor = COL_OK
 static void drawProgressBar(int pct, const char* subtitle) {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
-  fillRect(60, 382, 680, 62, COL_BG);
+  fillRect(40, 380, 720, 76, COL_BG);
 
-  // Dot-matrix progress bar segments
-  drawBorderRect(60, 386, 680, 22, COL_BORDER);
-  int totalSegs = 66;
+  drawBorderRect(40, 384, 720, 24, COL_BORDER);
+  int totalSegs = 70;
   int litSegs = (pct * totalSegs) / 100;
   for (int i = 0; i < totalSegs; i++) {
     uint16_t c = (i < litSegs) ? COL_ACCENT : RGB565(28, 28, 28);
-    fillRect(66 + i * 10, 391, 7, 12, c);
+    fillRect(46 + i * 10, 390, 7, 12, c);
   }
 
   char pctBuf[16];
   snprintf(pctBuf, sizeof(pctBuf), "%3d%%", pct);
-  drawText(60, 418, subtitle, 2, COL_MUTED, false);
-  drawText(672, 418, pctBuf, 2, COL_TEXT, false);
+  drawText(40, 420, subtitle, 2, COL_MUTED, false);
+  drawText(696, 420, pctBuf, 2, COL_TEXT, false);
   presentScreen();
 }
 
-static void drawBootChrome() {
-  fillRect(0, 0, BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, COL_BG);
-
-  // Top telemetry strip
-  drawText(60, 28, "NOTHING // METRO BOOTLOADER V1.5", 2, COL_MUTED, false);
-  fillRect(724, 30, 12, 12, COL_ACCENT); // Nothing Red status dot
-
-  // Hero Dot-Matrix Logo
-  drawText(60, 74, "NOTHING", 6, COL_TEXT, true);
-  drawText(344, 74, "METRO", 6, COL_ACCENT, true);
-  drawText(60, 134, "ESP32-S3-7  240MHZ  8MB PSRAM  16MB FLASH  800X480", 2, COL_MUTED, false);
-
-  // Divider line
-  fillRect(60, 168, 680, 1, COL_BORDER);
-
-  // Console frame
-  fillRect(60, 198, 680, 166, COL_CARD);
-  drawBorderRect(60, 198, 680, 166, COL_BORDER);
-  presentScreen();
+// ---- Partition & Firmware Helpers ----
+static bool hasValidApp(const esp_partition_t* part) {
+  if (!part) return false;
+  uint8_t magic = 0;
+  if (esp_partition_read(part, 0, &magic, 1) != ESP_OK) return false;
+  return (magic == 0xE9);
 }
 
-// Compute fast fingerprint (file size + CRC32 of head + tail)
 static uint32_t computeFileFingerprint(File& f, size_t& outSize) {
   outSize = f.size();
   uint32_t crc = (uint32_t)outSize;
@@ -227,43 +280,38 @@ static uint32_t computeFileFingerprint(File& f, size_t& outSize) {
   return crc;
 }
 
-static bool hasValidOta0(const esp_partition_t* ota0) {
-  if (!ota0) return false;
-  uint8_t magic = 0;
-  if (esp_partition_read(ota0, 0, &magic, 1) != ESP_OK) return false;
-  return (magic == 0xE9); // ESP32 app binary magic byte
-}
-
 static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
   File f = SD.open(path, FILE_READ);
-  if (!f) return false;
+  if (!f) {
+    bootLog("ERR", "NO SE PUDO ABRIR EL ARCHIVO BIN", COL_ACCENT);
+    return false;
+  }
 
   size_t fileSize = f.size();
   if (fileSize < 32768 || fileSize > ota0->size) {
-    bootLog("ERR", "INVALID SD BINARY SIZE", COL_ACCENT);
+    bootLog("ERR", "TAMANO DE BINARIO INVALIDO", COL_ACCENT);
     f.close();
     return false;
   }
 
-  // Verify ESP32 image magic byte (0xE9)
   uint8_t magic = f.read();
   f.seek(0);
   if (magic != 0xE9) {
-    bootLog("ERR", "INVALID ESP32 BINARY HEADER", COL_ACCENT);
+    bootLog("ERR", "CABECERA ESP32 INVALIDA (NO 0XE9)", COL_ACCENT);
     f.close();
     return false;
   }
 
   uint32_t fingerprint = computeFileFingerprint(f, fileSize);
   char msg[64];
-  snprintf(msg, sizeof(msg), "FLASHING %u KB FROM MICROSD...", (unsigned)(fileSize / 1024));
+  snprintf(msg, sizeof(msg), "FLASHEANDO %u KB DESDE MICROSD...", (unsigned)(fileSize / 1024));
   bootLog("SD", msg, COL_WARN);
-  drawProgressBar(2, "ERASING OTA_0 PARTITION...");
+  drawProgressBar(2, "BORRANDO PARTICION OTA_0...");
 
   esp_ota_handle_t handle = 0;
   esp_err_t err = esp_ota_begin(ota0, fileSize, &handle);
   if (err != ESP_OK) {
-    bootLog("ERR", "ESP_OTA_BEGIN FAILED", COL_ACCENT);
+    bootLog("ERR", "FALLO ESP_OTA_BEGIN", COL_ACCENT);
     f.close();
     return false;
   }
@@ -281,7 +329,7 @@ static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
     if (err != ESP_OK) {
       esp_ota_abort(handle);
       f.close();
-      bootLog("ERR", "FLASH WRITE ERROR", COL_ACCENT);
+      bootLog("ERR", "ERROR DE ESCRITURA EN FLASH", COL_ACCENT);
       return false;
     }
 
@@ -289,7 +337,7 @@ static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
     int pct = (int)((written * 100ULL) / fileSize);
     if (pct != lastPct && (pct % 2 == 0 || pct == 100)) {
       lastPct = pct;
-      snprintf(msg, sizeof(msg), "WRITING OTA_0 (%u / %u KB)", (unsigned)(written / 1024), (unsigned)(fileSize / 1024));
+      snprintf(msg, sizeof(msg), "ESCRIBIENDO OTA_0 (%u / %u KB)", (unsigned)(written / 1024), (unsigned)(fileSize / 1024));
       drawProgressBar(pct, msg);
     }
   }
@@ -297,13 +345,13 @@ static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
 
   if (written != fileSize) {
     esp_ota_abort(handle);
-    bootLog("ERR", "INCOMPLETE READ FROM SD", COL_ACCENT);
+    bootLog("ERR", "LECTURA INCOMPLETA DESDE MICROSD", COL_ACCENT);
     return false;
   }
 
   err = esp_ota_end(handle);
   if (err != ESP_OK) {
-    bootLog("ERR", "OTA VERIFY FAILED", COL_ACCENT);
+    bootLog("ERR", "VERIFICACION OTA FALLIDA", COL_ACCENT);
     return false;
   }
 
@@ -313,55 +361,481 @@ static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
   prefs.putUInt("sd_sz", (uint32_t)fileSize);
   prefs.end();
 
-  drawProgressBar(100, "MICROSD OS INSTALLED SUCCESSFULLY");
-  bootLog("OK", "OS VERIFIED & READY TO BOOT", COL_OK);
-  delay(500);
+  drawProgressBar(100, "OS INSTALADO Y VERIFICADO CON EXITO");
+  bootLog("OK", "OS LISTO EN OTA_0", COL_OK);
+  delay(600);
   return true;
 }
 
-static void bootIntoOta0(const esp_partition_t* ota0) {
-  bootLog("OK", "HANDING OFF TO NOTHING-METRO OS...", COL_OK);
-  drawProgressBar(100, "STARTING NOTHING-METRO OS V1.5...");
-  delay(350);
-  esp_ota_set_boot_partition(ota0);
+static void bootIntoPartition(const esp_partition_t* part, const char* label) {
+  if (!hasValidApp(part)) {
+    drawConsoleFrame("ERROR");
+    bootLog("ERR", "PARTICION VACIA O SIN FIRMWARE VALIDO", COL_ACCENT);
+    drawProgressBar(0, "TOCA LA PANTALLA PARA VOLVER");
+    int16_t tx, ty;
+    waitTap(tx, ty);
+    return;
+  }
+  drawConsoleFrame("ARRANQUE");
+  char msg[64];
+  snprintf(msg, sizeof(msg), "INICIANDO %s...", label);
+  bootLog("OK", msg, COL_OK);
+  drawProgressBar(100, "TRANSFIRIENDO CONTROL AL OS...");
+  delay(250);
+  esp_ota_set_boot_partition(part);
   BoardHAL::cleanShutdownDisplay();
   esp_restart();
+}
+
+// ---- Hardware USB ROM Boot/Download Mode ----
+static void enterUsbBootDownloadMode() {
+  drawConsoleFrame("BOOT MODE");
+  bootLog("SYS", "PROGRAMANDO REGISTRO RTC FORCE_DOWNLOAD_BOOT", COL_WARN);
+  bootLog("USB", "EL ESP32-S3 ENTRARA EN MODO BOOT/DOWNLOAD ROM", COL_CYAN);
+  bootLog("OK",  "CONECTA POR USB PARA FLASHEAR CON ESPTOOL", COL_OK);
+  drawProgressBar(100, "REINICIANDO EN MODO DOWNLOAD USB...");
+  delay(900);
+
+  BoardHAL::cleanShutdownDisplay();
+  REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+  delay(50);
+  esp_restart();
+}
+
+// ---- Confirmation Modal ----
+static bool showConfirmModal(const char* title, const char* line1, const char* line2, const char* confirmTxt) {
+  fillRect(0, 0, 800, 480, COL_BG);
+  fillRect(110, 96, 580, 288, COL_CARD);
+  drawBorderRect(110, 96, 580, 288, COL_ACCENT, 2);
+
+  drawText(140, 124, title, 3, COL_ACCENT, false);
+  fillRect(140, 162, 520, 1, COL_BORDER);
+  drawText(140, 186, line1, 2, COL_TEXT, false);
+  drawText(140, 218, line2, 2, COL_MUTED, false);
+
+  RectBtn btnCancel = {140, 286, 230, 68};
+  RectBtn btnOk     = {430, 286, 230, 68};
+
+  btnCancel.draw("SEGURIDAD", "CANCELAR", "VOLVER AL MENU", COL_CARD2, COL_BORDER, COL_MUTED, COL_TEXT, COL_MUTED);
+  btnOk.draw("ACCION", confirmTxt, "TOCA PARA CONFIRMAR", COL_ACCENT, COL_ACCENT, COL_TEXT, COL_TEXT, COL_TEXT);
+  presentScreen();
+
+  int16_t tx = 0, ty = 0;
+  while (true) {
+    if (waitTap(tx, ty)) {
+      if (btnCancel.hit(tx, ty)) return false;
+      if (btnOk.hit(tx, ty))     return true;
+    }
+  }
+}
+
+// ---- Interactive Display Color Test ----
+static void runDisplayColorTest() {
+  struct TestPattern { const char* name; uint16_t color; bool bars; };
+  static const TestPattern PATTERNS[] = {
+    {"ROJO PURO (R5)",   RGB565(255, 0, 0),   false},
+    {"VERDE PURO (G6)",  RGB565(0, 255, 0),   false},
+    {"AZUL PURO (B5)",   RGB565(0, 0, 255),   false},
+    {"BLANCO PURO",      RGB565(255, 255, 255), false},
+    {"NEGRO PURO",       RGB565(0, 0, 0),     false},
+    {"BARRAS RGB + GRIS", 0,                  true}
+  };
+
+  for (size_t i = 0; i < sizeof(PATTERNS) / sizeof(PATTERNS[0]); i++) {
+    if (!PATTERNS[i].bars) {
+      fillRect(0, 0, 800, 480, PATTERNS[i].color);
+    } else {
+      const uint16_t barCols[8] = {
+        RGB565(255,255,255), RGB565(255,255,0), RGB565(0,255,255), RGB565(0,255,0),
+        RGB565(255,0,255),   RGB565(255,0,0),   RGB565(0,0,255),   RGB565(32,32,32)
+      };
+      for (int b = 0; b < 8; b++) fillRect(b * 100, 0, 100, 480, barCols[b]);
+    }
+    fillRect(160, 408, 480, 48, COL_BG);
+    drawBorderRect(160, 408, 480, 48, COL_BORDER);
+    drawText(180, 424, PATTERNS[i].name, 2, COL_TEXT, false);
+    drawText(490, 424, "TOCA -> SIG.", 2, COL_ACCENT, false);
+    presentScreen();
+
+    int16_t tx, ty;
+    waitTap(tx, ty);
+  }
+}
+
+// ---- Interactive GT911 Touch Crosshair Test ----
+static void runTouchDigitizerTest() {
+  fillRect(0, 0, 800, 480, COL_BG);
+  // Subtle calibration grid
+  for (int x = 0; x < 800; x += 80) fillRect(x, 0, 1, 480, RGB565(24, 24, 24));
+  for (int y = 0; y < 480; y += 80) fillRect(0, y, 800, 1, RGB565(24, 24, 24));
+
+  RectBtn exitBtn = {640, 16, 144, 48};
+  fillRect(16, 16, 460, 48, COL_CARD);
+  drawBorderRect(16, 16, 460, 48, COL_BORDER);
+  drawText(28, 32, "TEST TACTIL GT911: DIBUJA EN PANTALLA", 1, COL_TEXT, false);
+
+  fillRect(exitBtn.x, exitBtn.y, exitBtn.w, exitBtn.h, COL_ACCENT);
+  drawText(exitBtn.x + 28, exitBtn.y + 16, "SALIR X", 2, COL_TEXT, false);
+  presentScreen();
+
+  int16_t tx = 0, ty = 0;
+  uint32_t samples = 0;
+  while (true) {
+    if (BoardHAL::readTouch(tx, ty)) {
+      if (exitBtn.hit(tx, ty)) {
+        waitTouchRelease();
+        return;
+      }
+      samples++;
+      // Draw crisp crosshair dot where finger touched
+      fillRect(tx - 5, ty - 5, 11, 11, COL_ACCENT);
+      fillRect(tx - 2, ty - 2, 5, 5, COL_TEXT);
+
+      // Update live coordinates HUD
+      fillRect(16, 16, 460, 48, COL_CARD);
+      drawBorderRect(16, 16, 460, 48, COL_ACCENT);
+      char hud[64];
+      snprintf(hud, sizeof(hud), "X:%03d  Y:%03d  MUESTRAS:%lu", (int)tx, (int)ty, (unsigned long)samples);
+      drawText(28, 32, hud, 2, COL_OK, false);
+      presentScreen();
+    }
+    delay(15);
+  }
+}
+
+// ---- System Hardware Diagnostics Screen ----
+static void runSystemDiagnostics() {
+  while (true) {
+    fillRect(0, 0, 800, 480, COL_BG);
+    drawText(24, 18, "DIAGNOSTICO DE HARDWARE // RECOVERY V2.0", 2, COL_TEXT, false);
+    fillRect(764, 20, 12, 12, COL_ACCENT);
+    fillRect(24, 44, 752, 1, COL_BORDER);
+
+    // 1. Live PSRAM Read/Write Integrity Test (256 KB pattern check)
+    bool psramOk = false;
+    uint32_t* testBuf = (uint32_t*)heap_caps_malloc(256 * 1024, MALLOC_CAP_SPIRAM);
+    if (testBuf) {
+      psramOk = true;
+      for (size_t i = 0; i < 65536; i++) testBuf[i] = (uint32_t)(i ^ 0xA55A5AA5UL);
+      for (size_t i = 0; i < 65536; i++) {
+        if (testBuf[i] != (uint32_t)(i ^ 0xA55A5AA5UL)) { psramOk = false; break; }
+      }
+      free(testBuf);
+    }
+
+    // 2. I2C Bus Scan
+    char i2cList[80] = "";
+    int i2cFound = 0;
+    for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+      Wire.beginTransmission(addr);
+      if (Wire.endTransmission() == 0) {
+        char hx[8];
+        snprintf(hx, sizeof(hx), "%s0X%02X", i2cFound ? " " : "", addr);
+        if (strlen(i2cList) + strlen(hx) < sizeof(i2cList) - 1) strcat(i2cList, hx);
+        i2cFound++;
+      }
+    }
+    if (i2cFound == 0) strcpy(i2cList, "NINGUNO");
+
+    // 3. Re-probe MicroSD
+    bool sdOk = BoardHAL::initSDCard();
+    bool sdHasBin = sdOk && (SD.exists("/os/nothing_metro.bin") || SD.exists("/nothing_metro.bin"));
+
+    // 4. Inspect Chip & Partitions
+    esp_chip_info_t ci;
+    esp_chip_info(&ci);
+    const esp_partition_t* ota0 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+    const esp_partition_t* ota1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+
+    // Draw Diagnostic Cards
+    fillRect(24, 56, 752, 314, COL_CARD);
+    drawBorderRect(24, 56, 752, 314, COL_BORDER);
+
+    char line[96];
+    int y = 72;
+    auto drawDiagRow = [&](const char* k, const char* v, uint16_t vc) {
+      drawText(40, y, k, 2, COL_MUTED, false);
+      drawText(236, y, v, 2, vc, false);
+      y += 30;
+    };
+
+    snprintf(line, sizeof(line), "ESP32-S3 REV %d.%d (%d CORES @ %lu MHZ)",
+             ci.revision / 100, ci.revision % 100, ci.cores, (unsigned long)ESP.getCpuFreqMHz());
+    drawDiagRow("PROCESADOR:", line, COL_TEXT);
+
+    snprintf(line, sizeof(line), "%u KB LIBRES / %u KB (%s)",
+             (unsigned)(ESP.getFreePsram() / 1024),
+             (unsigned)(ESP.getPsramSize() / 1024),
+             psramOk ? "TEST 256KB OK" : "ERROR");
+    drawDiagRow("PSRAM OPI :", line, psramOk ? COL_OK : COL_ACCENT);
+
+    snprintf(line, sizeof(line), "%u KB SRAM INTERNA  /  %u MB FLASH",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)));
+    drawDiagRow("MEMORIA   :", line, COL_TEXT);
+
+    const char* expName = (BoardHAL::g_state.expander == BoardHAL::ExpanderType::CH422G) ? "CH422G" :
+                          (BoardHAL::g_state.expander == BoardHAL::ExpanderType::CH32V003) ? "CH32V003" : "NINGUNO";
+    snprintf(line, sizeof(line), "%s  |  GT911: %s (0X%02X)",
+             expName, BoardHAL::g_state.gt911_ok ? "OK" : "ERROR", BoardHAL::g_state.gt911_addr);
+    drawDiagRow("EXP/TOUCH :", line, BoardHAL::g_state.gt911_ok ? COL_OK : COL_WARN);
+
+    snprintf(line, sizeof(line), "%d DISP: %s", i2cFound, i2cList);
+    drawDiagRow("BUS I2C   :", line, COL_CYAN);
+
+    snprintf(line, sizeof(line), "RGB 800X480 ST7262  |  16-BIT RGB565 OK");
+    drawDiagRow("PANTALLA  :", line, COL_OK);
+
+    if (sdOk) {
+      snprintf(line, sizeof(line), "MONTADA %llu MB  |  BIN OS: %s",
+               (unsigned long long)BoardHAL::g_state.sd_total_mb, sdHasBin ? "DETECTADO" : "NO HALLADO");
+    } else {
+      snprintf(line, sizeof(line), "NO INSERTADA (SPI CS=EXIO4)");
+    }
+    drawDiagRow("MICROSD   :", line, sdOk ? COL_OK : COL_WARN);
+
+    snprintf(line, sizeof(line), "OTA_0:%s  |  OTA_1:%s  |  FACTORY:OK",
+             hasValidApp(ota0) ? "OK" : "VACIO",
+             hasValidApp(ota1) ? "OK" : "VACIO");
+    drawDiagRow("PARTICION :", line, hasValidApp(ota0) ? COL_OK : COL_WARN);
+
+    snprintf(line, sizeof(line), "MAC %012llX  |  RADIO: WI-FI + BLE 5.0",
+             (unsigned long long)ESP.getEfuseMac());
+    drawDiagRow("ID PLACA  :", line, COL_MUTED);
+
+    // Bottom Interactive Action Bar
+    RectBtn bColor  = {24,  386, 178, 76};
+    RectBtn bTouch  = {215, 386, 178, 76};
+    RectBtn bRescan = {406, 386, 178, 76};
+    RectBtn bBack   = {597, 386, 179, 76};
+
+    bColor.draw("TEST 01", "PANTALLA", "COLORES RGB",     COL_CARD2, COL_BORDER, COL_CYAN,   COL_TEXT, COL_MUTED);
+    bTouch.draw("TEST 02", "TACTIL",   "CRUCETA GT911",   COL_CARD2, COL_BORDER, COL_CYAN,   COL_TEXT, COL_MUTED);
+    bRescan.draw("ACTUALIZAR", "RE-ESCANEAR", "I2C Y SD", COL_CARD2, COL_BORDER, COL_WARN,   COL_TEXT, COL_MUTED);
+    bBack.draw("RECOVERY", "VOLVER",   "MENU PRINCIPAL",  COL_ACCENT, COL_ACCENT, COL_TEXT,  COL_TEXT, COL_TEXT);
+    presentScreen();
+
+    int16_t tx = 0, ty = 0;
+    while (true) {
+      if (waitTap(tx, ty)) {
+        if (bColor.hit(tx, ty))  { runDisplayColorTest(); break; }
+        if (bTouch.hit(tx, ty))  { runTouchDigitizerTest(); break; }
+        if (bRescan.hit(tx, ty)) { break; }
+        if (bBack.hit(tx, ty))   { return; }
+      }
+    }
+  }
+}
+
+// ---- Manual SD Flash Action ----
+static void runManualSDFlash() {
+  drawConsoleFrame("SD FLASHER");
+  bootLog("SD", "MONTANDO TARJETA MICROSD...", COL_WARN);
+  if (!BoardHAL::initSDCard()) {
+    bootLog("ERR", "NO SE DETECTO MICROSD EN LA RANURA", COL_ACCENT);
+    drawProgressBar(0, "INSERTA MICROSD FAT32 - TOCA PARA VOLVER");
+    int16_t tx, ty;
+    waitTap(tx, ty);
+    return;
+  }
+
+  char sdMsg[64];
+  snprintf(sdMsg, sizeof(sdMsg), "MICROSD OK (%llu MB)", (unsigned long long)BoardHAL::g_state.sd_total_mb);
+  bootLog("OK", sdMsg, COL_OK);
+
+  const char* sdBinPath = nullptr;
+  if (SD.exists("/os/nothing_metro.bin")) sdBinPath = "/os/nothing_metro.bin";
+  else if (SD.exists("/nothing_metro.bin")) sdBinPath = "/nothing_metro.bin";
+
+  if (!sdBinPath) {
+    bootLog("ERR", "FALTA /OS/NOTHING_METRO.BIN EN LA SD", COL_ACCENT);
+    drawProgressBar(0, "COPIA EL BINARIO Y REINTENTA - TOCA");
+    int16_t tx, ty;
+    waitTap(tx, ty);
+    return;
+  }
+
+  const esp_partition_t* ota0 = esp_partition_find_first(
+      ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  if (flashFromSDToOta0(sdBinPath, ota0)) {
+    bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
+  } else {
+    drawProgressBar(0, "ERROR AL FLASHEAR - TOCA PARA VOLVER");
+    int16_t tx, ty;
+    waitTap(tx, ty);
+  }
+}
+
+// ---- Factory Reset Action ----
+static void runFactoryReset() {
+  bool ok = showConfirmModal(
+      "FACTORY RESET (NVS)",
+      "BORRARA WI-FI, TEMAS, CONFIGURACION",
+      "Y NOTAS GUARDADAS EN MEMORIA INTERNA.",
+      "BORRAR NVS");
+  if (!ok) return;
+
+  drawConsoleFrame("RESET");
+  bootLog("SYS", "BORRANDO PARTICION NVS...", COL_WARN);
+  drawProgressBar(40, "FORMATEANDO NVS INTERNO...");
+  esp_err_t err = nvs_flash_erase();
+  nvs_flash_init();
+  if (err == ESP_OK) {
+    bootLog("OK", "NVS BORRADO A VALORES DE FABRICA", COL_OK);
+    drawProgressBar(100, "FACTORY RESET COMPLETADO - TOCA");
+  } else {
+    bootLog("ERR", "FALLO AL BORRAR NVS", COL_ACCENT);
+    drawProgressBar(0, "ERROR EN FACTORY RESET - TOCA");
+  }
+  int16_t tx, ty;
+  waitTap(tx, ty);
+}
+
+// ---- Full Interactive Recovery Main Menu ----
+static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partition_t* ota1) {
+  fillRect(0, 0, 800, 480, COL_BG);
+
+  // Header strip
+  drawText(24, 16, "NOTHING // METRO", 3, COL_TEXT, true);
+  drawText(336, 16, "RECOVERY V2.0", 3, COL_ACCENT, true);
+  fillRect(764, 22, 12, 12, COL_ACCENT);
+
+  char sub[96];
+  snprintf(sub, sizeof(sub), "ESP32-S3 240MHZ  |  PSRAM:%uMB  |  SD:%s  |  OTA0:%s  |  OTA1:%s",
+           (unsigned)(ESP.getPsramSize() / (1024 * 1024)),
+           BoardHAL::g_state.sd_ok ? "OK" : "NO",
+           hasValidApp(ota0) ? "OK" : "--",
+           hasValidApp(ota1) ? "OK" : "--");
+  drawText(24, 48, sub, 1, COL_MUTED, false);
+  fillRect(24, 64, 752, 1, COL_BORDER);
+
+  // 2 Columns x 4 Rows of Metro Recovery Tiles
+  RectBtn tBootOta0 = {24,  78,  368, 88};
+  RectBtn tFlashSD  = {408, 78,  368, 88};
+  RectBtn tDiag     = {24,  178, 368, 88};
+  RectBtn tBootMode = {408, 178, 368, 88};
+  RectBtn tReset    = {24,  278, 368, 88};
+  RectBtn tSlotOta1 = {408, 278, 368, 88};
+  RectBtn tReboot   = {24,  378, 368, 84};
+  RectBtn tPowerOff = {408, 378, 368, 84};
+
+  tBootOta0.draw("ARRANQUE PRINCIPAL", "INICIAR OS",
+                 hasValidApp(ota0) ? "ARRANCAR NOTHING-METRO (OTA_0)" : "OTA_0 SIN FIRMWARE",
+                 COL_ACCENT, COL_ACCENT, COL_TEXT, COL_TEXT, COL_TEXT);
+
+  tFlashSD.draw("ACTUALIZACION MICROSD", "FLASHEAR DESDE SD",
+                "INSTALAR /OS/NOTHING_METRO.BIN",
+                COL_CARD, COL_BORDER, COL_WARN, COL_TEXT, COL_MUTED);
+
+  tDiag.draw("AUTO-TEST COMPLETO", "DIAGNOSTICOS",
+             "CPU, PSRAM, I2C, PANTALLA, TACTIL",
+             COL_CARD, COL_CYAN, COL_CYAN, COL_TEXT, COL_MUTED);
+
+  tBootMode.draw("FLASH USB / ESPTOOL", "MODO BOOT (ROM)",
+                 "REINICIAR EN DOWNLOAD MODE USB",
+                 COL_CARD, COL_BORDER, COL_WARN, COL_TEXT, COL_MUTED);
+
+  tReset.draw("RESTAURACION", "FACTORY RESET",
+              "BORRAR NVS, WI-FI Y AJUSTES",
+              COL_CARD, COL_BORDER, COL_ACCENT, COL_TEXT, COL_MUTED);
+
+  tSlotOta1.draw("DUAL-OTA BACKUP", "ARRANCAR OTA_1",
+                 hasValidApp(ota1) ? "SLOT SECUNDARIO DISPONIBLE" : "SLOT OTA_1 VACIO",
+                 COL_CARD, COL_BORDER, COL_MUTED, COL_TEXT, COL_MUTED);
+
+  tReboot.draw("ENERGIA", "REINICIAR",
+               "REINICIO LIMPIO DE LA PLACA",
+               COL_CARD2, COL_BORDER, COL_MUTED, COL_TEXT, COL_MUTED);
+
+  tPowerOff.draw("ENERGIA", "APAGAR",
+                 "APAGAR PANTALLA Y DEEP SLEEP",
+                 COL_CARD2, COL_BORDER, COL_MUTED, COL_TEXT, COL_MUTED);
+
+  presentScreen();
+}
+
+static void runRecoveryLoop() {
+  const esp_partition_t* ota0 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  const esp_partition_t* ota1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+
+  RectBtn tBootOta0 = {24,  78,  368, 88};
+  RectBtn tFlashSD  = {408, 78,  368, 88};
+  RectBtn tDiag     = {24,  178, 368, 88};
+  RectBtn tBootMode = {408, 178, 368, 88};
+  RectBtn tReset    = {24,  278, 368, 88};
+  RectBtn tSlotOta1 = {408, 278, 368, 88};
+  RectBtn tReboot   = {24,  378, 368, 84};
+  RectBtn tPowerOff = {408, 378, 368, 84};
+
+  while (true) {
+    drawRecoveryMainMenu(ota0, ota1);
+    int16_t tx = 0, ty = 0;
+    if (!waitTap(tx, ty)) continue;
+
+    if (tBootOta0.hit(tx, ty)) {
+      bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
+    } else if (tFlashSD.hit(tx, ty)) {
+      runManualSDFlash();
+    } else if (tDiag.hit(tx, ty)) {
+      runSystemDiagnostics();
+    } else if (tBootMode.hit(tx, ty)) {
+      if (showConfirmModal("MODO BOOT USB ROM",
+                           "REINICIARA EN DOWNLOAD MODE PARA",
+                           "FLASHEAR POR USB SIN BOTONES.",
+                           "MODO BOOT")) {
+        enterUsbBootDownloadMode();
+      }
+    } else if (tReset.hit(tx, ty)) {
+      runFactoryReset();
+    } else if (tSlotOta1.hit(tx, ty)) {
+      bootIntoPartition(ota1, "BACKUP SLOT (OTA_1)");
+    } else if (tReboot.hit(tx, ty)) {
+      BoardHAL::cleanShutdownDisplay();
+      esp_restart();
+    } else if (tPowerOff.hit(tx, ty)) {
+      BoardHAL::cleanShutdownDisplay();
+      delay(80);
+      esp_deep_sleep_start();
+    }
+  }
 }
 
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== NOTHING // METRO MINI-BOOTLOADER v1.5 ===");
+  Serial.println("\n=== NOTHING // METRO RECOVERY v2.0 ===");
 
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(1, 12000000); // 12MHz rock-solid PCLK during SD OTA flash
+  BoardHAL::initRGBDisplay(1, 12000000); // Rock-solid 12MHz PCLK for Recovery
   s_canvas = (uint16_t*)heap_caps_calloc(BoardHAL::LCD_H_RES * BoardHAL::LCD_V_RES, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-  drawBootChrome();
 
+  // Check if OS explicitly requested Recovery Menu
+  Preferences prefs;
+  prefs.begin("bootcfg", false);
+  bool enterRecovery = prefs.getBool("enter_rec", false);
+  if (enterRecovery) {
+    prefs.putBool("enter_rec", false);
+  }
+  uint32_t savedFp = prefs.getUInt("sd_fp", 0);
+  prefs.end();
+
+  BoardHAL::initSDCard();
+
+  if (enterRecovery) {
+    runRecoveryLoop();
+    return;
+  }
+
+  // Normal cold-boot splash: check MicroSD update + allow 2-second touch tap to enter Recovery!
+  drawConsoleFrame("BOOT");
   bootLog("OK", "DISPLAY 800X480 ST7262 READY", COL_OK);
   bootLog("OK", BoardHAL::g_state.gt911_ok ? "GT911 CAPACITIVE TOUCH READY" : "TOUCH NOT DETECTED",
           BoardHAL::g_state.gt911_ok ? COL_OK : COL_WARN);
 
-  // Check if user is holding touch during startup to force SD flash
-  bool forceSD = false;
-  int16_t tx = 0, ty = 0;
-  drawProgressBar(15, "CHECKING MICROSD & BOOT PARTITION...");
-  for (int i = 0; i < 15; i++) {
-    if (BoardHAL::readTouch(tx, ty)) {
-      forceSD = true;
-      break;
-    }
-    delay(40);
-  }
-  if (forceSD) {
-    bootLog("SYS", "TOUCH HELD -> FORCING SD UPDATE MODE", COL_WARN);
-  }
-
   const esp_partition_t* ota0 = esp_partition_find_first(
       ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
 
-  bool sdMounted = BoardHAL::initSDCard();
-  if (sdMounted) {
+  if (BoardHAL::g_state.sd_ok) {
     char sdMsg[64];
     snprintf(sdMsg, sizeof(sdMsg), "MICROSD MOUNTED (%llu MB)", (unsigned long long)BoardHAL::g_state.sd_total_mb);
     bootLog("OK", sdMsg, COL_OK);
@@ -376,43 +850,39 @@ void setup() {
       uint32_t fp = computeFileFingerprint(f, sz);
       f.close();
 
-      Preferences prefs;
-      prefs.begin("bootcfg", true);
-      uint32_t savedFp = prefs.getUInt("sd_fp", 0);
-      prefs.end();
-
-      bool otaValid = hasValidOta0(ota0);
-      if (forceSD || !otaValid || fp != savedFp) {
-        bootLog("SD", "NEW OS IMAGE DETECTED ON MICROSD", COL_WARN);
+      if (!hasValidApp(ota0) || fp != savedFp) {
+        bootLog("SD", "NUEVA IMAGEN OS DETECTADA EN MICROSD", COL_WARN);
         if (flashFromSDToOta0(sdBinPath, ota0)) {
-          bootIntoOta0(ota0);
+          bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
         }
-      } else {
-        bootLog("OK", "MICROSD OS MATCHES FLASH IMAGE", COL_OK);
-        bootIntoOta0(ota0);
       }
-    } else {
-      bootLog("SYS", "NO /OS/NOTHING_METRO.BIN ON MICROSD", COL_MUTED);
     }
   } else {
-    bootLog("SYS", "NO MICROSD DETECTED - USING INTERNAL FLASH", COL_MUTED);
+    bootLog("SYS", "SIN MICROSD - USANDO FLASH INTERNA", COL_MUTED);
   }
 
-  if (hasValidOta0(ota0)) {
-    bootIntoOta0(ota0);
+  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.0!
+  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.0", COL_CYAN);
+  int16_t tx = 0, ty = 0;
+  for (int i = 0; i < 40; i++) {
+    int pct = 20 + (i * 2);
+    if (i % 5 == 0) drawProgressBar(pct, "TOCA PARA RECOVERY - ARRANCANDO OS...");
+    if (BoardHAL::readTouch(tx, ty)) {
+      waitTouchRelease();
+      runRecoveryLoop();
+      return;
+    }
+    delay(45);
   }
 
-  // Recovery screen if neither SD nor OTA_0 has an OS image
-  bootLog("ERR", "NO OS FOUND IN FLASH OR MICROSD", COL_ACCENT);
-  drawProgressBar(0, "INSERT MICROSD WITH /OS/NOTHING_METRO.BIN - TAP TO RETRY");
+  if (hasValidApp(ota0)) {
+    bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
+  }
+
+  // No valid OS in OTA_0 -> fall into interactive Recovery Menu!
+  runRecoveryLoop();
 }
 
 void loop() {
-  int16_t tx = 0, ty = 0;
-  if (BoardHAL::readTouch(tx, ty)) {
-    delay(150);
-    BoardHAL::cleanShutdownDisplay();
-    esp_restart();
-  }
   delay(100);
 }

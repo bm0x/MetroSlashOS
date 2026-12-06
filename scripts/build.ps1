@@ -50,10 +50,11 @@ directories:
   }
 
   if ($Target -eq "all" -or $Target -eq "os") {
-    Write-Host "`n=== [2/2] Compilando Nothing-Metro OS (ota_0 @ 0x210000, 6MB) ===" -ForegroundColor Cyan
+    Write-Host "`n=== [2/2] Compilando Nothing-Metro OS v1.6 (-O2 velocidad, ota_0 @ 0x210000, 6MB) ===" -ForegroundColor Cyan
     New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
     & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
       --build-property "upload.maximum_size=6291456" `
+      --build-property "compiler.optimization_flags=-O2" `
       --build-path (Join-Path $env:TEMP "nmetro_os_build") `
       --output-dir "build\os" `
       "firmware\os"
