@@ -3,14 +3,14 @@
 Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3-Touch-LCD-7** (800×480 RGB565, táctil capacitivo GT911, expansor I²C CH422G/CH32V003, 16 MB Flash, 8 MB Octal PSRAM a 80 MHz, MicroSD con Hot-Plug), fusionando la claridad tipográfica de **NothingOS** (`Doto`, `Space Grotesk`, `Space Mono`) con el lenguaje visual y modular de **Metro UI**.
 
 > **Repositorio oficial:** `https://github.com/bm0x/MetroSlashOS`  
-> **Última versión:** `v2.1.0` + `Recovery v2.2` *(Home minimalista personalizable + OTA automático por GitHub Releases + flasheo SD sin glitches)*
+> **Última versión:** `v2.1.2` + `Recovery v2.2` *(Home minimalista personalizable + OTA nativo HTTPS con fix SRAM/TLS + DevBridge telemetría y capturas de pantalla)*
 
 ---
 
 ## Características Principales
 
 ### Motor Gráfico de Bajo Nivel en C (39.5 FPS reales sin *tearing*)
-- **Doble Framebuffer Hardware + VSYNC (`rgb_antitear.c`)**: LVGL 9.2.2 en `LV_DISPLAY_RENDER_MODE_DIRECT` sobre dos framebuffers completos en Octal PSRAM (`fb0`/`fb1`) con *bounce buffers* DMA de 16 líneas en SRAM interna a 16 MHz, volcado parcial de caché D-Cache (`esp_cache_msync`) solo sobre filas sucias y sincronización de doble semáforo en interrupción `IRAM_ATTR` de `VSYNC`.
+- **Doble Framebuffer Hardware + VSYNC (`rgb_antitear.c`)**: LVGL 9.2.2 en `LV_DISPLAY_RENDER_MODE_DIRECT` sobre dos framebuffers completos en Octal PSRAM (`fb0`/`fb1`) con *bounce buffers* DMA de 8 líneas en SRAM interna a 16 MHz (optimizado para reservar +25.6 KB contiguos para TLS/HTTPS), volcado parcial de caché D-Cache (`esp_cache_msync`) solo sobre filas sucias y sincronización de doble semáforo en interrupción `IRAM_ATTR` de `VSYNC`.
 - **Compositor de Transiciones 100% en C (`rgb_transition.c`)**: captura la pantalla saliente y entrante en PSRAM y compone transiciones fluidas bloqueadas a VSYNC sin sobrecarga de LVGL (`Push` lateral con paralaje, `Pop` hacia la derecha, subida a Inicio y cortina vertical del Centro de Acciones).
 - **Compilación optimizada en `-O2`** con ciclo de vida estricto de aplicación única (`IApp`): al abrir una app, la anterior se destruye por completo para dedicar CPU y RAM únicamente a la tarea activa.
 
@@ -36,7 +36,11 @@ Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3
 - **MicroSD Hot-Plug por SPI crudo (`CMD0`)**: sonda de `< 0.3 ms` en Core 0 sin asignaciones VFS que monta/desmonta la tarjeta en vivo sin reiniciar.
 - **Protección de desgaste Flash/NVS + Autoreconexión Wi-Fi**: `OSConfig::save()` solo escribe claves modificadas y Wi-Fi reconecta automáticamente con *backoff* exponencial (`5 s → 15 s → 30 s`).
 
-### Entorno Táctil Recovery v2.1 (`factory` @ 2 MB) y Dual-OTA Wi-Fi
+### Telemetría PC, Control Remoto y Capturas de Pantalla (`dev_bridge.h`)
+- **Puente Dual USB Serial + Wi-Fi HTTP**: permite inspeccionar telemetría JSON en vivo (`FPS`, `VSYNC`, `SRAM libre/bloque mayor`, `PSRAM`, `Wi-Fi/RSSI`, `NTP`, `SD`, errores TLS), navegar entre pantallas (`NAV home|apps|wifi|ble|themes|sys|ytm|web|cal|notes`, `BACK`, `LOCK`, `WAKE`, `OTA_CHECK`, `REBOOT`, `RECOVERY`) y descargar **capturas de pantalla 800×480 RGB565 exactas** directamente del framebuffer hardware (`front_fb`) vía HTTP (`GET /api/screenshot.bmp`), USB Serial (`DEV:SCREEN`) o guardándolas en MicroSD (`/screenshots/shot_*.bmp`).
+- **Herramienta CLI para PC (`scripts/dev_ctl.ps1`)**: soporta auto-detección de puerto COM o dirección IP (`-Ip <IP>`) y conversión automática a `.png`.
+
+### Entorno Táctil Recovery v2.2 (`factory` @ 2 MB) y Dual-OTA Wi-Fi
 - **Recovery interactivo completo**: arrancar `ota_0`/`ota_1`, flashear `/os/nothing_metro.bin` desde MicroSD con barra de progreso, **Factory Reset (NVS)** con confirmación, **Diagnósticos de Hardware** (CPU, test de integridad PSRAM de 256 KB, escáner bus I²C, test RGB de colores y cruceta táctil GT911) y **Modo Boot USB/UART ROM real** (`esp32s3_rom_boot.c` mediante `RTC_CNTL_FORCE_DOWNLOAD_BOOT` + `esp_rom_software_reset_system()`).
 - **Actualizador Dual-OTA Wi-Fi (`ota_updater.h`)**: descarga y verifica binarios ESP32 (`0xE9`) directamente sobre la partición inactiva (`ota_0 ↔ ota_1`, 6 MB c/u) con reinicio seguro.
 
@@ -63,7 +67,7 @@ MetroSlashOS/
 │       └── src/
 │           ├── core/               # os_config.h (NVS wear-guard), theme_engine.h, pim_storage.h
 │           ├── services/           # net_services.h, ytm_bridge.h (BLE HID + HTTP + GATT 0xFFF0),
-│           │                       # notif_center.h, web_engine.h, ota_updater.h
+│           │                       # notif_center.h, web_engine.h, ota_updater.h, dev_bridge.h
 │           ├── ui/                 # app_interface.h, ui_kit.{h,cpp}, ui_shell.{h,cpp}, qrcodegen.{h,c}
 │           ├── apps/               # app_home.cpp, app_settings.cpp, app_browser.cpp,
 │           │                       # app_calendar.cpp, app_notes.cpp, app_ytmusic.cpp
@@ -74,6 +78,7 @@ MetroSlashOS/
     ├── build.ps1                   # Compila bootloader y OS en -O2 (exporta sdcard/os/nothing_metro.bin)
     ├── flash.ps1                   # Flashea los 16 MB completos por USB/UART con esptool
     ├── prepare_sdcard.ps1          # Formatea MicroSD (>32 GB incluida) a MBR+FAT32 y copia sdcard/
+    ├── dev_ctl.ps1                 # Telemetría PC, control remoto y capturas BMP/PNG (USB o Wi-Fi)
     └── gen_fonts.ps1               # Regenera las fuentes C LVGL v9
 ```
 
@@ -108,6 +113,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\flash.ps1 -Port COM5 -Baud 46
 
 # Preparar MicroSD (MBR + FAT32) o solo copiar archivos si ya es FAT32
 powershell -ExecutionPolicy Bypass -File .\scripts\prepare_sdcard.ps1 -DriveLetter D -CopyOnly
+
+# DevBridge: telemetría, control remoto y captura de pantalla PNG (por USB o Wi-Fi)
+powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Action stat
+powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 -Action screenshot -Out .\shot.png
+powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 -Action nav -Arg sys
 ```
 
 ---

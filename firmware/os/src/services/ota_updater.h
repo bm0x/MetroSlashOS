@@ -2,22 +2,28 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ArduinoJson.h>
+#include <sys/time.h>
 #include "esp_http_client.h"
+#include "esp_tls.h"
 #include "esp_crt_bundle.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_heap_caps.h"
+#include "freertos/idf_additions.h"
 #include "net_services.h"
 #include <Waveshare7HAL.h>
 
 // ============================================================================
-// METROSLASHOS v2.1.1 — NATIVE ESP-IDF HTTPS DUAL-OTA (esp_http_client + CRT)
-// Fixes Arduino HTTPClient HTTP -1 on GitHub 302 cross-host redirects & TLS RAM!
-// Checks: https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json
+// METROSLASHOS v2.1.2 — NATIVE ESP-IDF HTTPS DUAL-OTA (esp_http_client + CRT)
+// Fixes HTTP -1 & 28674 (ESP_ERR_HTTP_CONNECT) via:
+//  1. 8-line bounce buffers (+25.6 KB internal SRAM) + PSRAM stack for checkTask
+//  2. Safe fallback epoch (>= 2026-01-01) so esp_crt_bundle never rejects valid certs
+//  3. Detailed esp_tls_last_esp_err + SRAM diagnostics exposed to DevBridge
 // ============================================================================
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION   = "2.1.1";
+static constexpr const char* CURRENT_VERSION   = "2.1.2";
 static constexpr const char* GITHUB_MANIFEST   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 
@@ -26,14 +32,26 @@ inline volatile bool g_running = false;
 inline volatile bool g_updateAvailable = false;
 inline volatile int  g_progressPct = 0;
 inline volatile bool g_dirty = false;
+inline int g_lastTlsEspErr = 0;
+inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.1.1 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.1.2 · Toca 'BUSCAR OTA'";
 
 inline void setStatus(const String& txt, int pct = -1) {
   g_statusText = txt;
   if (pct >= 0) g_progressPct = pct;
   g_dirty = true;
+}
+
+// Ensures system clock is >= 2026-01-01 before TLS cert date verification
+inline void ensureReasonableEpochForTls() {
+  time_t now = time(nullptr);
+  if (now < 1735689600L) { // < 2025-01-01
+    struct timeval tv = {};
+    tv.tv_sec = 1796544000L; // 2026-12-06 fallback until NTP syncs
+    settimeofday(&tv, nullptr);
+  }
 }
 
 inline bool isVersionNewer(const String& remote, const String& local) {
@@ -45,15 +63,20 @@ inline bool isVersionNewer(const String& remote, const String& local) {
   return r3 > l3;
 }
 
-// ---- Manifest Check via Native esp_http_client_perform() (auto-follows GitHub 302!) ----
 struct CheckCtx {
   String body;
 };
 
 static esp_err_t checkHttpEventHandler(esp_http_client_event_t* evt) {
   CheckCtx* ctx = (CheckCtx*)evt->user_data;
-  if (evt->event_id == HTTP_EVENT_ON_DATA && ctx && evt->data && evt->data_len > 0) {
-    if (ctx->body.length() + evt->data_len < 2048) {
+  if (evt->event_id == HTTP_EVENT_ERROR && evt->data) {
+    esp_tls_error_handle_t errH = (esp_tls_error_handle_t)evt->data;
+    g_lastTlsEspErr = (int)errH->last_error;
+    g_lastTlsStackErr = (int)errH->esp_tls_error_code;
+  } else if (evt->event_id == HTTP_EVENT_REDIRECT && ctx) {
+    ctx->body = "";
+  } else if (evt->event_id == HTTP_EVENT_ON_DATA && ctx && evt->data && evt->data_len > 0) {
+    if (esp_http_client_get_status_code(evt->client) == 200 && ctx->body.length() + evt->data_len < 2048) {
       ctx->body.concat((const char*)evt->data, evt->data_len);
     }
   }
@@ -68,17 +91,23 @@ inline void checkTask(void*) {
     return;
   }
 
-  // Pause BLE scan if active so mbedTLS has ample internal SRAM
   NetServices::stopBleScan();
-  setStatus("Consultando GitHub (bm0x/MetroSlashOS)...", 0);
+  ensureReasonableEpochForTls();
+  g_lastTlsEspErr = 0;
+  g_lastTlsStackErr = 0;
+
+  unsigned freeKb = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+  unsigned maxBlkKb = (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024);
+  Serial.printf("[OTA] Checking GitHub manifest (SRAM free=%u KB, maxBlk=%u KB)\n", freeKb, maxBlkKb);
+  setStatus("Consultando GitHub (SRAM " + String(freeKb) + "KB)...", 0);
 
   CheckCtx ctx;
   ctx.body.reserve(1024);
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.1.1";
-  cfg.timeout_ms = 15000;
+  cfg.user_agent = "MetroSlashOS/2.1.2";
+  cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1024;
   cfg.max_redirection_count = 6;
@@ -112,7 +141,7 @@ inline void checkTask(void*) {
         setStatus("¡Nueva v" + remVer + " lista en GitHub! Toca INSTALAR", 0);
       } else if (remVer.length() > 0) {
         g_updateAvailable = false;
-        setStatus("Al día: instalada v" + String(CURRENT_VERSION) + " (GitHub: v" + remVer + ")", 100);
+        setStatus("Al día: v" + String(CURRENT_VERSION) + " (GitHub: v" + remVer + ")", 100);
       } else {
         setStatus("Manifest recibido sin versión", 0);
       }
@@ -120,8 +149,10 @@ inline void checkTask(void*) {
       setStatus("Error JSON en latest.json", 0);
     }
   } else {
-    char eb[72];
-    snprintf(eb, sizeof(eb), "Error HTTPS (err=%d, HTTP=%d)", (int)err, statusCode);
+    char eb[104];
+    snprintf(eb, sizeof(eb), "HTTPS err=0x%X tls=0x%X/%d HTTP=%d (SRAM %u/%uK)",
+             (unsigned)err, (unsigned)g_lastTlsEspErr, g_lastTlsStackErr, statusCode, freeKb, maxBlkKb);
+    Serial.printf("[OTA] %s\n", eb);
     setStatus(eb, 0);
   }
 
@@ -132,10 +163,13 @@ inline void checkTask(void*) {
 inline void checkForUpdate() {
   if (g_checking || g_running) return;
   g_checking = true;
-  xTaskCreatePinnedToCore(checkTask, "ota_chk", 14336, nullptr, 1, nullptr, 0);
+  // Allocate checkTask stack in 8 MB Octal PSRAM so internal SRAM stays 100% free for mbedTLS!
+  if (xTaskCreatePinnedToCoreWithCaps(checkTask, "ota_chk", 14336, nullptr, 1, nullptr, 0,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    xTaskCreatePinnedToCore(checkTask, "ota_chk", 8192, nullptr, 1, nullptr, 0);
+  }
 }
 
-// ---- Firmware Download & Flash via Native esp_http_client_perform() ----
 struct OtaStreamCtx {
   const esp_partition_t* target = nullptr;
   esp_ota_handle_t handle = 0;
@@ -150,13 +184,17 @@ static esp_err_t otaHttpEventHandler(esp_http_client_event_t* evt) {
   OtaStreamCtx* ctx = (OtaStreamCtx*)evt->user_data;
   if (!ctx || ctx->failed) return ESP_FAIL;
 
-  if (evt->event_id == HTTP_EVENT_ON_HEADER) {
+  if (evt->event_id == HTTP_EVENT_ERROR && evt->data) {
+    esp_tls_error_handle_t errH = (esp_tls_error_handle_t)evt->data;
+    g_lastTlsEspErr = (int)errH->last_error;
+    g_lastTlsStackErr = (int)errH->esp_tls_error_code;
+  } else if (evt->event_id == HTTP_EVENT_ON_HEADER) {
     if (strcasecmp(evt->header_key, "Content-Length") == 0 && evt->header_value) {
       ctx->contentLen = atoll(evt->header_value);
     }
   } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data && evt->data_len > 0) {
     int statusCode = esp_http_client_get_status_code(evt->client);
-    if (statusCode != 200) return ESP_OK; // Ignore redirect body bytes
+    if (statusCode != 200) return ESP_OK;
 
     const uint8_t* bytes = (const uint8_t*)evt->data;
     if (!ctx->started) {
@@ -214,9 +252,8 @@ inline void otaTask(void* param) {
     return;
   }
 
-  // Stop BLE scan and cleanly shut down RGB DMA BEFORE opening TLS & erasing Flash!
-  // Frees 51.2 KB of internal SRAM bounce buffers for mbedTLS AND prevents screen glitches!
   NetServices::stopBleScan();
+  ensureReasonableEpochForTls();
   setStatus("Instalando OTA en " + String(target->label) + " (pantalla se apaga ~25s)...", 10);
   vTaskDelay(pdMS_TO_TICKS(1400));
   BoardHAL::cleanShutdownDisplay();
@@ -226,7 +263,7 @@ inline void otaTask(void* param) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = url.c_str();
-  cfg.user_agent = "MetroSlashOS/2.1.1";
+  cfg.user_agent = "MetroSlashOS/2.1.2";
   cfg.timeout_ms = 25000;
   cfg.buffer_size = 4096;
   cfg.buffer_size_tx = 1024;
@@ -255,8 +292,8 @@ inline void otaTask(void* param) {
   }
 
   if (ctx.started) esp_ota_abort(ctx.handle);
-  Serial.printf("[OTA] Aborted (err=%d, HTTP=%d, written=%u). Rebooting to current slot...\n",
-                (int)err, statusCode, (unsigned)ctx.written);
+  Serial.printf("[OTA] Aborted (err=0x%X, tls=0x%X/%d, HTTP=%d, written=%u). Rebooting...\n",
+                (unsigned)err, (unsigned)g_lastTlsEspErr, g_lastTlsStackErr, statusCode, (unsigned)ctx.written);
   Serial.flush();
   vTaskDelay(pdMS_TO_TICKS(200));
   esp_restart();
@@ -267,7 +304,8 @@ inline void installLatest() {
   g_running = true;
   String targetUrl = g_latestUrl.length() > 8 ? g_latestUrl : String(GITHUB_DIRECT_BIN);
   String* arg = new String(targetUrl);
-  xTaskCreatePinnedToCore(otaTask, "ota_wifi", 16384, arg, 1, nullptr, 0);
+  // Flash writes require internal SRAM stack; 10 KB is plenty once RGB DMA (25.6 KB) is released
+  xTaskCreatePinnedToCore(otaTask, "ota_wifi", 10240, arg, 1, nullptr, 0);
 }
 
 } // namespace OtaUpdater

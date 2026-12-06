@@ -79,7 +79,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.1.1 (ESP-IDF HTTPS OTA)   ");
+  Serial.println("  METROSLASHOS v2.1.2 (TLS FIX · DEVBRIDGE) ");
   Serial.println("=============================================");
 
   // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 16MHz + MicroSD)
@@ -132,6 +132,7 @@ void loop() {
 
   NetServices::pollWifi();
   YtmBridge::poll();
+  DevBridge::pollSerial();
   UIShell::tick();
 
   // In Screen-Off Standby: poll GT911 at ~40 Hz for instant Double-Tap to Wake

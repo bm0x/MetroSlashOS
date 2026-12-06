@@ -6,6 +6,8 @@
 #include <SD.h>
 #include <ArduinoJson.h>
 #include <Waveshare7HAL.h>
+#include "freertos/idf_additions.h"
+#include "net_services.h"
 #include <vector>
 
 // ============================================================================
@@ -635,8 +637,12 @@ inline void openUrl(const String& url) {
   ensureMutex();
   if (g_loading) return;
   g_loading = true;
+  NetServices::stopBleScan(); // Keep internal SRAM free for HTTPS TLS handshakes
   String* arg = new String(url);
-  xTaskCreatePinnedToCore(fetchTask, "metronet", 12288, arg, 1, nullptr, 0);
+  if (xTaskCreatePinnedToCoreWithCaps(fetchTask, "metronet", 12288, arg, 1, nullptr, 0,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    xTaskCreatePinnedToCore(fetchTask, "metronet", 10240, arg, 1, nullptr, 0);
+  }
 }
 
 inline bool canGoBack() {

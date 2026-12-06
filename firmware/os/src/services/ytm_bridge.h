@@ -6,6 +6,7 @@
 #include <hid/HIDTypes.h>
 #include "net_services.h"
 #include "notif_center.h"
+#include "dev_bridge.h"
 #include "../ui/ui_shell.h"
 
 // ============================================================================
@@ -203,7 +204,8 @@ inline String buildPhoneHtml() {
     "Bluetooth HID: <b style='color:" + String(g_hidPhoneConnected ? "#2ed573" : "#ffa502") + "'>" + hidStatus + "</b></div>"
     "<a class='btn' href='https://music.youtube.com' target='_blank'>ABRIR YOUTUBE MUSIC EN ESTE TELÉFONO -></a>"
     "<div class='row'><button class='btn btn2' onclick=\"fetch('/api/lock?mode=lock')\">BLOQUEAR PANTALLA</button>"
-    "<button class='btn btn2' onclick=\"fetch('/api/lock?mode=wake')\">DESPERTAR</button></div>"
+    "<button class='btn btn2' onclick=\"fetch('/api/lock?mode=wake')\">DESPERTAR</button>"
+    "<a class='btn btn2' href='/api/screenshot.bmp' target='_blank'>CAPTURA BMP</a></div>"
     "</div>"
     "<div class='card'><div class='tag'>PASO 1 · CONTROL DIRECTO (SIN APPS)</div>"
     "<p class='muted'>Abre <b>Ajustes &gt; Bluetooth</b> en tu teléfono y vincula <b>MetroSlashOS-S3</b>. "
@@ -327,6 +329,20 @@ inline void startHttpBridgeIfReady() {
     if (mode == "wake") UIShell::wakeToLockScreen();
     else                UIShell::lockScreen(true);
     g_http.send(200, "application/json", "{\"ok\":true}");
+  });
+
+  g_http.on("/api/telemetry", HTTP_GET, []() {
+    g_http.send(200, "application/json", DevBridge::buildTelemetryJson());
+  });
+
+  g_http.on("/api/screenshot.bmp", HTTP_GET, []() {
+    DevBridge::streamBmpToHttp(g_http);
+  });
+
+  g_http.on("/api/dev", HTTP_GET, []() {
+    String cmd = g_http.arg("cmd");
+    String res = DevBridge::executeCommand(cmd);
+    g_http.send(200, "text/plain", res);
   });
 
   g_http.begin();
