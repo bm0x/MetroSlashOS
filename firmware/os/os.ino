@@ -79,7 +79,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.2.2 (35HZ · OTA RECOVERY) ");
+  Serial.println("  METROSLASHOS v2.2.3 (DYNAMIC DMA · OTA)   ");
   Serial.println("=============================================");
 
   // 1. Load NVS config early so Display PCLK (12/14/16 MHz -> 30/35/40 Hz) applies at boot!

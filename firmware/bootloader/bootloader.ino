@@ -681,6 +681,8 @@ static void runManualSDFlash() {
 
   const esp_partition_t* ota0 = esp_partition_find_first(
       ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  const esp_partition_t* ota1 = esp_partition_find_first(
+      ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
   if (flashFromSDToOta0(sdBinPath, ota0)) {
     bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
   } else {
@@ -715,37 +717,60 @@ static void runFactoryReset() {
   waitTap(tx, ty);
 }
 
+// ---- Boot Slot Persistence (Shared between Dual-OTA Wi-Fi and Recovery v2.4) ----
+static uint8_t getActiveOtaSlot() {
+  Preferences p;
+  p.begin("bootcfg", true);
+  uint8_t slot = p.getUChar("ota_slot", 0);
+  p.end();
+  return (slot == 1) ? 1 : 0;
+}
+
+static void saveActiveOtaSlot(uint8_t slot) {
+  Preferences p;
+  p.begin("bootcfg", false);
+  p.putUChar("ota_slot", (slot == 1) ? 1 : 0);
+  p.end();
+}
+
 // ---- Full Interactive Recovery Main Menu ----
-static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partition_t* ota1) {
+static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partition_t* ota1, uint8_t activeSlot) {
   fillRect(0, 0, 800, 480, COL_BG);
 
   // Header strip
   drawText(24, 16, "METROSLASHOS", 3, COL_TEXT, true);
-  drawText(278, 16, "RECOVERY V2.3", 3, COL_ACCENT, true);
+  drawText(278, 16, "RECOVERY V2.4", 3, COL_ACCENT, true);
   fillRect(764, 22, 12, 12, COL_ACCENT);
 
-  char sub[96];
-  snprintf(sub, sizeof(sub), "ESP32-S3 240MHZ  |  PSRAM:%uMB  |  SD:%s  |  OTA0:%s  |  OTA1:%s  |  OTA-READY",
+  char sub[112];
+  snprintf(sub, sizeof(sub), "ESP32-S3 240MHZ  |  PSRAM:%uMB  |  SD:%s  |  ACTIVO:%s  |  OTA0:%s  OTA1:%s",
            (unsigned)(ESP.getPsramSize() / (1024 * 1024)),
            BoardHAL::g_state.sd_ok ? "OK" : "NO",
+           activeSlot == 1 ? "OTA_1" : "OTA_0",
            hasValidApp(ota0) ? "OK" : "--",
            hasValidApp(ota1) ? "OK" : "--");
   drawText(24, 48, sub, 1, COL_MUTED, false);
   fillRect(24, 64, 752, 1, COL_BORDER);
 
   // 2 Columns x 4 Rows of Metro Recovery Tiles
-  RectBtn tBootOta0 = {24,  78,  368, 88};
-  RectBtn tFlashSD  = {408, 78,  368, 88};
-  RectBtn tDiag     = {24,  178, 368, 88};
-  RectBtn tBootMode = {408, 178, 368, 88};
-  RectBtn tReset    = {24,  278, 368, 88};
-  RectBtn tSlotOta1 = {408, 278, 368, 88};
-  RectBtn tReboot   = {24,  378, 368, 84};
-  RectBtn tPowerOff = {408, 378, 368, 84};
+  RectBtn tBootActive = {24,  78,  368, 88};
+  RectBtn tFlashSD    = {408, 78,  368, 88};
+  RectBtn tDiag       = {24,  178, 368, 88};
+  RectBtn tBootMode   = {408, 178, 368, 88};
+  RectBtn tReset      = {24,  278, 368, 88};
+  RectBtn tSwapSlot   = {408, 278, 368, 88};
+  RectBtn tReboot     = {24,  378, 368, 84};
+  RectBtn tPowerOff   = {408, 378, 368, 84};
 
-  tBootOta0.draw("ARRANQUE PRINCIPAL", "INICIAR OS",
-                 hasValidApp(ota0) ? "ARRANCAR METROSLASHOS (OTA_0)" : "OTA_0 SIN FIRMWARE",
-                 COL_ACCENT, COL_ACCENT, COL_TEXT, COL_TEXT, COL_TEXT);
+  const esp_partition_t* curPart = (activeSlot == 1) ? ota1 : ota0;
+  const esp_partition_t* altPart = (activeSlot == 1) ? ota0 : ota1;
+
+  tBootActive.draw(activeSlot == 1 ? "SLOT ACTIVO: OTA_1 (APP2)" : "SLOT ACTIVO: OTA_0 (APP1)",
+                   "INICIAR OS",
+                   hasValidApp(curPart)
+                       ? (activeSlot == 1 ? "ARRANCAR METROSLASHOS (OTA_1)" : "ARRANCAR METROSLASHOS (OTA_0)")
+                       : "SLOT ACTIVO SIN FIRMWARE",
+                   COL_ACCENT, COL_ACCENT, COL_TEXT, COL_TEXT, COL_TEXT);
 
   tFlashSD.draw("ACTUALIZACION MICROSD", "FLASHEAR DESDE SD",
                 "INSTALAR /OS/METROSLASH_OS.BIN",
@@ -763,9 +788,12 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
               "BORRAR NVS, WI-FI Y AJUSTES",
               COL_CARD, COL_BORDER, COL_ACCENT, COL_TEXT, COL_MUTED);
 
-  tSlotOta1.draw("DUAL-OTA BACKUP", "ARRANCAR OTA_1",
-                 hasValidApp(ota1) ? "SLOT SECUNDARIO DISPONIBLE" : "SLOT OTA_1 VACIO",
-                 COL_CARD, COL_BORDER, COL_MUTED, COL_TEXT, COL_MUTED);
+  tSwapSlot.draw("CAMBIAR SLOT DUAL-OTA",
+                 activeSlot == 1 ? "ARRANCAR OTA_0" : "ARRANCAR OTA_1",
+                 hasValidApp(altPart)
+                     ? (activeSlot == 1 ? "FIJAR Y ARRANCAR OTA_0 (APP1)" : "FIJAR Y ARRANCAR OTA_1 (APP2)")
+                     : "SLOT ALTERNATIVO VACIO",
+                 COL_CARD, COL_CYAN, COL_CYAN, COL_TEXT, COL_MUTED);
 
   tReboot.draw("ENERGIA", "REINICIAR",
                "REINICIO LIMPIO DE LA PLACA",
@@ -782,23 +810,30 @@ static void runRecoveryLoop() {
   const esp_partition_t* ota0 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
   const esp_partition_t* ota1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
 
-  RectBtn tBootOta0 = {24,  78,  368, 88};
-  RectBtn tFlashSD  = {408, 78,  368, 88};
-  RectBtn tDiag     = {24,  178, 368, 88};
-  RectBtn tBootMode = {408, 178, 368, 88};
-  RectBtn tReset    = {24,  278, 368, 88};
-  RectBtn tSlotOta1 = {408, 278, 368, 88};
-  RectBtn tReboot   = {24,  378, 368, 84};
-  RectBtn tPowerOff = {408, 378, 368, 84};
+  RectBtn tBootActive = {24,  78,  368, 88};
+  RectBtn tFlashSD    = {408, 78,  368, 88};
+  RectBtn tDiag       = {24,  178, 368, 88};
+  RectBtn tBootMode   = {408, 178, 368, 88};
+  RectBtn tReset      = {24,  278, 368, 88};
+  RectBtn tSwapSlot   = {408, 278, 368, 88};
+  RectBtn tReboot     = {24,  378, 368, 84};
+  RectBtn tPowerOff   = {408, 378, 368, 84};
 
   while (true) {
-    drawRecoveryMainMenu(ota0, ota1);
+    uint8_t activeSlot = getActiveOtaSlot();
+    drawRecoveryMainMenu(ota0, ota1, activeSlot);
     int16_t tx = 0, ty = 0;
     if (!waitTap(tx, ty)) continue;
 
-    if (tBootOta0.hit(tx, ty)) {
-      bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
+    if (tBootActive.hit(tx, ty)) {
+      if (activeSlot == 1 && hasValidApp(ota1)) {
+        bootIntoPartition(ota1, "METROSLASHOS (OTA_1)");
+      } else {
+        saveActiveOtaSlot(0);
+        bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
+      }
     } else if (tFlashSD.hit(tx, ty)) {
+      saveActiveOtaSlot(0);
       runManualSDFlash();
     } else if (tDiag.hit(tx, ty)) {
       runSystemDiagnostics();
@@ -811,8 +846,13 @@ static void runRecoveryLoop() {
       }
     } else if (tReset.hit(tx, ty)) {
       runFactoryReset();
-    } else if (tSlotOta1.hit(tx, ty)) {
-      bootIntoPartition(ota1, "BACKUP SLOT (OTA_1)");
+    } else if (tSwapSlot.hit(tx, ty)) {
+      uint8_t nextSlot = (activeSlot == 1) ? 0 : 1;
+      const esp_partition_t* nextPart = (nextSlot == 1) ? ota1 : ota0;
+      if (hasValidApp(nextPart)) {
+        saveActiveOtaSlot(nextSlot);
+        bootIntoPartition(nextPart, nextSlot == 1 ? "METROSLASHOS (OTA_1)" : "METROSLASHOS (OTA_0)");
+      }
     } else if (tReboot.hit(tx, ty)) {
       BoardHAL::cleanShutdownDisplay();
       esp_restart();
@@ -827,7 +867,7 @@ static void runRecoveryLoop() {
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== METROSLASHOS RECOVERY v2.2 ===");
+  Serial.println("\n=== METROSLASHOS RECOVERY v2.4 ===");
 
   BoardHAL::initExpanderAndTouch();
   BoardHAL::initRGBDisplay(1, 12000000); // Rock-solid 12MHz PCLK for Recovery
@@ -858,6 +898,8 @@ void setup() {
 
   const esp_partition_t* ota0 = esp_partition_find_first(
       ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
+  const esp_partition_t* ota1 = esp_partition_find_first(
+      ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
 
   if (BoardHAL::g_state.sd_ok) {
     char sdMsg[64];
@@ -879,6 +921,7 @@ void setup() {
       if (!hasValidApp(ota0) || fp != savedFp) {
         bootLog("SD", "NUEVA IMAGEN OS DETECTADA EN MICROSD", COL_WARN);
         if (flashFromSDToOta0(sdBinPath, ota0)) {
+          saveActiveOtaSlot(0);
           bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
         }
       }
@@ -887,8 +930,8 @@ void setup() {
     bootLog("SYS", "SIN MICROSD - USANDO FLASH INTERNA", COL_MUTED);
   }
 
-  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.2!
-  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.2", COL_CYAN);
+  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.4!
+  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.4", COL_CYAN);
   int16_t tx = 0, ty = 0;
   for (int i = 0; i < 40; i++) {
     int pct = 20 + (i * 2);
@@ -901,8 +944,14 @@ void setup() {
     delay(45);
   }
 
-  if (hasValidApp(ota0)) {
+  // Respect the active Dual-OTA slot saved by Wi-Fi OTA or Recovery!
+  uint8_t activeSlot = getActiveOtaSlot();
+  if (activeSlot == 1 && hasValidApp(ota1)) {
+    bootIntoPartition(ota1, "METROSLASHOS (OTA_1)");
+  } else if (hasValidApp(ota0)) {
     bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
+  } else if (hasValidApp(ota1)) {
+    bootIntoPartition(ota1, "METROSLASHOS (OTA_1)");
   }
 
   // No valid OS in OTA_0 -> fall into interactive Recovery Menu!

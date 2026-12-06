@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <sys/time.h>
@@ -23,7 +24,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "2.2.2";
+static constexpr const char* CURRENT_VERSION     = "2.2.3";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -40,7 +41,7 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.2.2 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.2.3 · Toca 'BUSCAR OTA'";
 
 inline void ensureMutex() {
   if (!g_statusMutex) g_statusMutex = xSemaphoreCreateMutex();
@@ -130,7 +131,7 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.2.2";
+  cfg.user_agent = "MetroSlashOS/2.2.3";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
@@ -298,7 +299,7 @@ inline void otaTask(void* param) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = url.c_str();
-  cfg.user_agent = "MetroSlashOS/2.2.2";
+  cfg.user_agent = "MetroSlashOS/2.2.3";
   cfg.timeout_ms = 30000;
   cfg.buffer_size = 4096;
   cfg.buffer_size_tx = 2048; // Plenty of room for GitHub S3 signed 302 redirect URLs
@@ -319,6 +320,11 @@ inline void otaTask(void* param) {
   if (err == ESP_OK && statusCode == 200 && ctx.started && !ctx.failed && ctx.written > 65536) {
     if (esp_ota_end(ctx.handle) == ESP_OK) {
       esp_ota_set_boot_partition(target);
+      // Sync active slot with Recovery v2.4 so Recovery reboots into the newest slot too!
+      Preferences bp;
+      bp.begin("bootcfg", false);
+      bp.putUChar("ota_slot", (target->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1) ? 1 : 0);
+      bp.end();
       Serial.printf("[OTA] SUCCESS! Wrote %u bytes to %s. Rebooting...\n", (unsigned)ctx.written, target->label);
       Serial.flush();
       vTaskDelay(pdMS_TO_TICKS(200));
@@ -424,7 +430,7 @@ inline void recoveryOtaTask(void*) {
   ctx.factory = fac;
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_RECOVERY_BIN;
-  cfg.user_agent = "MetroSlashOS/2.2.2";
+  cfg.user_agent = "MetroSlashOS/2.2.3";
   cfg.timeout_ms = 30000;
   cfg.buffer_size = 4096;
   cfg.buffer_size_tx = 2048;

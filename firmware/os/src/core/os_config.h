@@ -25,8 +25,8 @@ struct OSConfig {
   bool homeShowNotifs = true;
   bool homeShowGlance = true;
 
-  // Display Refresh Rate & Hardware Transition Animations (v2.2.2)
-  uint8_t displayMhz = 14; // 12 (~30Hz), 14 (~35Hz), 16 (~40Hz)
+  // Display Refresh Rate & Hardware Transition Animations (v2.2.3)
+  uint8_t displayMhz = 12; // 12 (~30Hz default), 14 (~35Hz), 16 (~40Hz) — all glitch-free with dynamic DMA!
   uint8_t animStyle  = 0;  // 0=PUSH, 1=CORTINA, 2=ZOOM, 3=OFF
 
   // Time
@@ -62,8 +62,8 @@ struct OSConfig {
     homeShowMedia     = p.getBool("h_med", true);
     homeShowNotifs    = p.getBool("h_ntf", true);
     homeShowGlance    = p.getBool("h_gln", true);
-    displayMhz        = p.getUChar("d_mhz", 14);
-    if (displayMhz != 12 && displayMhz != 14 && displayMhz != 16) displayMhz = 14;
+    displayMhz        = p.getUChar("d_mhz", 12);
+    if (displayMhz != 12 && displayMhz != 14 && displayMhz != 16) displayMhz = 12;
     animStyle         = p.getUChar("d_anim", 0);
     if (animStyle > 3) animStyle = 0;
     tzOffsetHours     = p.getChar("tz", -3);
