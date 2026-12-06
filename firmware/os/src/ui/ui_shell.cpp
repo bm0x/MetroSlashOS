@@ -2,7 +2,9 @@
 #include "../fonts/fonts.h"
 #include "../core/os_config.h"
 #include "../core/theme_engine.h"
+#include "../core/pim_storage.h"
 #include "../services/net_services.h"
+#include "../services/web_engine.h"
 #include <Waveshare7HAL.h>
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -45,10 +47,19 @@ static lv_obj_t* s_wifiStatusLbl = nullptr;
 static lv_obj_t* s_bleListBox = nullptr;
 static lv_obj_t* s_bleStatusLbl = nullptr;
 
-// Web browser widgets
+// Web browser widgets (MetroNet Engine v1.5)
 static lv_obj_t* s_webUrlTa = nullptr;
-static lv_obj_t* s_webTitleLbl = nullptr;
-static lv_obj_t* s_webBodyLbl = nullptr;
+static lv_obj_t* s_webStatsLbl = nullptr;
+static lv_obj_t* s_webViewBox = nullptr;
+
+// Calendar & Notes state
+static int s_calYear = 2026;
+static int s_calMonth = 12;
+static int s_calSelDay = 5;
+static bool s_calInitDone = false;
+static uint32_t s_activeNoteId = 1;
+static lv_obj_t* s_noteTitleTa = nullptr;
+static lv_obj_t* s_noteBodyTa = nullptr;
 
 // YouTube Music widgets
 static lv_obj_t* s_ytmTitleLbl = nullptr;
@@ -143,7 +154,7 @@ static void rebootToSDBootloader() {
   if (factory) {
     esp_ota_set_boot_partition(factory);
   }
-  delay(120);
+  BoardHAL::cleanShutdownDisplay();
   esp_restart();
 }
 
@@ -751,17 +762,23 @@ static void buildStartTiles() {
                   [](lv_event_t*) { navigateTo(Page::SETTINGS, SettingsTab::BLUETOOTH); });
 
   createMetroTile(grid, 330, 302, 224, 128, th.surface, th.border,
-                  "WEB // READER", "Navegador", "HTTP / HTTPS en vivo", nullptr,
+                  "METRONET // v1.5", "Navegador", "HTML · XML · RSS · SD", nullptr,
                   [](lv_event_t*) { navigateTo(Page::WEB_BROWSER); });
 
-  // ---- COLUMN 3 (x=566, w=220): Temas (Solid Accent!), Ajustes, Sistema + Lista de Apps ----
+  // ---- COLUMN 3 (x=566, w=220): Temas, Ajustes + Notas, Sistema + Lista Apps ----
   createMetroTile(grid, 566, 14, 220, 132, th.accent, th.accent,
                   th.code, "Temas", th.name, nullptr,
                   [](lv_event_t*) { navigateTo(Page::SETTINGS, SettingsTab::THEMES); });
 
-  createMetroTile(grid, 566, 158, 220, 132, th.surface, th.border,
-                  "METRO // CONFIG", "Ajustes", "Wi-Fi · BLE · Apps · SD", nullptr,
+  createMetroTile(grid, 566, 158, 104, 132, th.surface, th.border,
+                  "CFG", "Ajustes", "Wi-Fi·BLE", nullptr,
                   [](lv_event_t*) { navigateTo(Page::SETTINGS, SettingsTab::WIFI); });
+
+  char notesSub[24];
+  snprintf(notesSub, sizeof(notesSub), "%u notas", (unsigned)PIMStorage::g_notes.size());
+  createMetroTile(grid, 682, 158, 104, 132, th.surface, th.border,
+                  "PIM", "Notas", notesSub, nullptr,
+                  [](lv_event_t*) { navigateTo(Page::NOTES); });
 
   // Bottom Split: Sistema (left) + All Apps Arrow (right)
   char sysBuf[32];
@@ -805,15 +822,16 @@ struct AppEntry {
 };
 
 static const AppEntry ALL_APPS[] = {
-  {"A", "Ajustes",             "Configuración estilo Metro del sistema",  Page::SETTINGS, SettingsTab::WIFI},
-  {"A", "Ajustes de Apps",     "URLs de YouTube Music, Web y reloj",      Page::SETTINGS, SettingsTab::APP_CONFIG},
-  {"B", "Bluetooth LE",        "Escáner y gestión de dispositivos BLE",   Page::SETTINGS, SettingsTab::BLUETOOTH},
-  {"C", "Calendario y Fechas", "Navidad, Año Nuevo, Halloween, Cumple",   Page::CALENDAR_EVENTS, SettingsTab::WIFI},
-  {"N", "Navegador Web",       "Lector HTTP / HTTPS nativo sobre Wi-Fi",  Page::WEB_BROWSER, SettingsTab::WIFI},
-  {"S", "Sistema y MicroSD",   "Diagnóstico ESP32-S3 y SD Bootloader",    Page::SETTINGS, SettingsTab::SYSTEM_SD},
-  {"T", "Temas",               "Motor estacional NothingOS x Metro UI",   Page::SETTINGS, SettingsTab::THEMES},
-  {"W", "Wi-Fi",               "Escaneo, teclado táctil y conexión NVS",  Page::SETTINGS, SettingsTab::WIFI},
-  {"Y", "YouTube Music",       "Hub multimedia y Companion de Google",    Page::YOUTUBE_MUSIC, SettingsTab::WIFI}
+  {"A", "Ajustes",             "Configuración estilo Metro del sistema",   Page::SETTINGS, SettingsTab::WIFI},
+  {"A", "Ajustes de Apps",     "URLs de YouTube Music, Web, reloj y cumple", Page::SETTINGS, SettingsTab::APP_CONFIG},
+  {"B", "Bluetooth LE",        "Escáner en vivo y conexión BLE 5.0",       Page::SETTINGS, SettingsTab::BLUETOOTH},
+  {"C", "Calendario",          "Vista mensual, eventos y recordatorios",   Page::CALENDAR_EVENTS, SettingsTab::WIFI},
+  {"N", "Navegador MetroNet",  "Parser HTML/XML/RSS + enlaces + MicroSD",  Page::WEB_BROWSER, SettingsTab::WIFI},
+  {"N", "Notas",               "Bloc de notas persistente en SD y NVS",    Page::NOTES, SettingsTab::WIFI},
+  {"S", "Sistema y MicroSD",   "Diagnóstico ESP32-S3, FPS y SD Boot",      Page::SETTINGS, SettingsTab::SYSTEM_SD},
+  {"T", "Temas",               "Motor estacional NothingOS x Metro UI",    Page::SETTINGS, SettingsTab::THEMES},
+  {"W", "Wi-Fi",               "Escaneo, teclado numérico y conexión NVS", Page::SETTINGS, SettingsTab::WIFI},
+  {"Y", "YouTube Music",       "Hub multimedia y Companion de Google",     Page::YOUTUBE_MUSIC, SettingsTab::WIFI}
 };
 
 static void buildAppList() {
@@ -1314,24 +1332,23 @@ static void buildSettingsPane(lv_obj_t* pane) {
       });
     }, LV_EVENT_FOCUSED, nullptr);
 
-    // Clock 24h & Timezone + Birthday row
+    // Clock 24h & Timezone row
     lv_obj_t* rowCfg = lv_obj_create(pane);
-    lv_obj_set_size(rowCfg, 540, 52);
+    lv_obj_set_size(rowCfg, 540, 48);
     styleFlatBox(rowCfg, th.surface, th.border, 2);
     lv_obj_set_style_pad_hor(rowCfg, 12, 0);
     lv_obj_remove_flag(rowCfg, LV_OBJ_FLAG_SCROLLABLE);
 
-    char bdayBuf[64];
-    snprintf(bdayBuf, sizeof(bdayBuf), "CUMPLEAÑOS: %02d/%02d  ·  UTC %+d",
-             g_cfg.bdayDay, g_cfg.bdayMonth, (int)g_cfg.tzOffsetHours);
+    char tzBuf[48];
+    snprintf(tzBuf, sizeof(tzBuf), "RELOJ NTP  ·  UTC %+d", (int)g_cfg.tzOffsetHours);
     lv_obj_t* lb = lv_label_create(rowCfg);
-    lv_label_set_text(lb, bdayBuf);
+    lv_label_set_text(lb, tzBuf);
     lv_obj_set_style_text_font(lb, &font_sm_14, 0);
     lv_obj_set_style_text_color(lb, C(th.text), 0);
     lv_obj_align(lb, LV_ALIGN_LEFT_MID, 0, 0);
 
     lv_obj_t* tzBtn = lv_btn_create(rowCfg);
-    lv_obj_set_size(tzBtn, 92, 34);
+    lv_obj_set_size(tzBtn, 92, 32);
     lv_obj_align(tzBtn, LV_ALIGN_RIGHT_MID, -102, 0);
     styleFlatBox(tzBtn, th.surface2, th.border, 2);
     lv_obj_t* tzl = lv_label_create(tzBtn);
@@ -1347,7 +1364,7 @@ static void buildSettingsPane(lv_obj_t* pane) {
     }, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t* h24Btn = lv_btn_create(rowCfg);
-    lv_obj_set_size(h24Btn, 92, 34);
+    lv_obj_set_size(h24Btn, 92, 32);
     lv_obj_align(h24Btn, LV_ALIGN_RIGHT_MID, 0, 0);
     styleFlatBox(h24Btn, th.accent, th.accent, 2);
     lv_obj_t* hl = lv_label_create(h24Btn);
@@ -1361,6 +1378,53 @@ static void buildSettingsPane(lv_obj_t* pane) {
       navigateTo(Page::SETTINGS, SettingsTab::APP_CONFIG);
     }, LV_EVENT_CLICKED, nullptr);
 
+    // Birthday Configurator Row
+    lv_obj_t* rowBday = lv_obj_create(pane);
+    lv_obj_set_size(rowBday, 540, 48);
+    styleFlatBox(rowBday, th.surface, th.border, 2);
+    lv_obj_set_style_pad_hor(rowBday, 12, 0);
+    lv_obj_remove_flag(rowBday, LV_OBJ_FLAG_SCROLLABLE);
+
+    char bdayBuf[48];
+    if (g_cfg.bdayMonth == 0 || g_cfg.bdayDay == 0) snprintf(bdayBuf, sizeof(bdayBuf), "CUMPLEAÑOS: DESACTIVADO");
+    else snprintf(bdayBuf, sizeof(bdayBuf), "CUMPLEAÑOS: %02d / %02d", g_cfg.bdayDay, g_cfg.bdayMonth);
+    lv_obj_t* lbd = lv_label_create(rowBday);
+    lv_label_set_text(lbd, bdayBuf);
+    lv_obj_set_style_text_font(lbd, &font_sm_14, 0);
+    lv_obj_set_style_text_color(lbd, C(th.text), 0);
+    lv_obj_align(lbd, LV_ALIGN_LEFT_MID, 0, 0);
+
+    auto makeSmallBtn = [&](int rightOff, int w, const char* txt, bool acc, lv_event_cb_t cb) {
+      lv_obj_t* b = lv_btn_create(rowBday);
+      lv_obj_set_size(b, w, 32);
+      lv_obj_align(b, LV_ALIGN_RIGHT_MID, rightOff, 0);
+      styleFlatBox(b, acc ? th.accent : th.surface2, acc ? th.accent : th.border, 2);
+      lv_obj_t* l = lv_label_create(b);
+      lv_label_set_text(l, txt);
+      lv_obj_set_style_text_font(l, &font_sm_12, 0);
+      lv_obj_set_style_text_color(l, C(acc ? 0xFFFFFF : th.text), 0);
+      lv_obj_center(l);
+      lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+    };
+
+    makeSmallBtn(-156, 70, "DÍA +", false, [](lv_event_t*) {
+      if (g_cfg.bdayMonth == 0) g_cfg.bdayMonth = 1;
+      g_cfg.bdayDay = (g_cfg.bdayDay >= 31) ? 1 : (g_cfg.bdayDay + 1);
+      g_cfg.save();
+      navigateTo(Page::SETTINGS, SettingsTab::APP_CONFIG);
+    });
+    makeSmallBtn(-78, 70, "MES +", false, [](lv_event_t*) {
+      if (g_cfg.bdayDay == 0) g_cfg.bdayDay = 1;
+      g_cfg.bdayMonth = (g_cfg.bdayMonth >= 12) ? 1 : (g_cfg.bdayMonth + 1);
+      g_cfg.save();
+      navigateTo(Page::SETTINGS, SettingsTab::APP_CONFIG);
+    });
+    makeSmallBtn(0, 70, "OFF", true, [](lv_event_t*) {
+      g_cfg.bdayDay = 0; g_cfg.bdayMonth = 0;
+      g_cfg.save();
+      navigateTo(Page::SETTINGS, SettingsTab::APP_CONFIG);
+    });
+
   } else {
     // SYSTEM & MICROSD
     lv_obj_t* h = lv_label_create(pane);
@@ -1369,13 +1433,13 @@ static void buildSettingsPane(lv_obj_t* pane) {
     lv_obj_set_style_text_color(h, C(th.text), 0);
 
     const esp_partition_t* running = esp_ota_get_running_partition();
-    char info[420];
+    char info[460];
     snprintf(info, sizeof(info),
-      "OS       : NOTHING // METRO OS v1.1 (LVGL 9.2 · %lu FPS)\n"
+      "OS       : NOTHING // METRO OS v1.5 (LVGL 9.2 · %lu FPS)\n"
       "HARDWARE : WAVESHARE ESP32-S3-TOUCH-LCD-7 (800x480 @ 18MHz)\n"
       "CPU      : XTENSA LX7 DUAL-CORE @ %lu MHZ (SRAM RENDER)\n"
       "MEMORIA  : PSRAM %u / %u KB  ·  HEAP %u KB\n"
-      "FLASH    : %u MB (PARTICIÓN ACTIVA: %s)\n"
+      "FLASH    : %u MB (PARTICIÓN: %s · DUAL OTA A/B LISTO)\n"
       "MICROSD  : %s (%llu MB TOTALES)\n"
       "RED      : IP %s  ·  MAC %s",
       (unsigned long)g_osCurrentFps,
@@ -1695,149 +1759,403 @@ static void buildYouTubeMusic() {
 }
 
 // ============================================================================
-// PAGE 5: NAVEGADOR WEB (LIVE HTTP/HTTPS READER)
+// PAGE 5: METRONET ENGINE v1.5 (STREAMING HTML / XML / RSS + LINKS + MICROSD)
 // ============================================================================
 static void updateWebUI() {
-  if (s_currentPage != Page::WEB_BROWSER) return;
-  if (xSemaphoreTake(NetServices::g_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-    if (s_webTitleLbl) lv_label_set_text(s_webTitleLbl, NetServices::g_webTitle.c_str());
-    if (s_webBodyLbl)  lv_label_set_text(s_webBodyLbl, NetServices::g_webBody.c_str());
-    xSemaphoreGive(NetServices::g_mutex);
+  if (s_currentPage != Page::WEB_BROWSER || !s_webViewBox) return;
+  const auto& th = ThemeEngine::current();
+  lv_obj_clean(s_webViewBox);
+
+  String url, title, stats;
+  std::vector<WebBlock> blocks;
+  WebEngine::ensureMutex();
+  if (xSemaphoreTake(WebEngine::g_mutex, pdMS_TO_TICKS(80)) == pdTRUE) {
+    url    = WebEngine::g_currentUrl;
+    title  = WebEngine::g_pageTitle;
+    stats  = WebEngine::g_pageStats;
+    blocks = WebEngine::g_blocks;
+    xSemaphoreGive(WebEngine::g_mutex);
+  }
+
+  if (s_webUrlTa && url.length() > 0) lv_textarea_set_text(s_webUrlTa, url.c_str());
+  if (s_webStatsLbl) lv_label_set_text(s_webStatsLbl, stats.c_str());
+
+  lv_obj_t* h = lv_label_create(s_webViewBox);
+  lv_label_set_text(h, title.c_str());
+  lv_obj_set_width(h, 730);
+  lv_obj_set_style_text_font(h, &font_sg_20, 0);
+  lv_obj_set_style_text_color(h, C(th.accent), 0);
+
+  if (blocks.empty()) {
+    lv_obj_t* hint = lv_label_create(s_webViewBox);
+    lv_label_set_text(hint, "Escribe una URL o cualquier búsqueda arriba (ej. 'ESP32') para buscar en DuckDuckGo Lite, o toca un marcador RSS/Wikipedia/MicroSD.");
+    lv_obj_set_width(hint, 730);
+    lv_obj_set_style_text_font(hint, &font_sg_16, 0);
+    lv_obj_set_style_text_color(hint, C(th.muted), 0);
+    return;
+  }
+
+  for (const auto& blk : blocks) {
+    if (blk.type == WebBlockType::LINK && blk.href.length() > 0) {
+      lv_obj_t* btn = lv_btn_create(s_webViewBox);
+      lv_obj_set_width(btn, 730);
+      lv_obj_set_height(btn, LV_SIZE_CONTENT);
+      styleFlatBox(btn, th.surface2, th.accent, 2);
+      lv_obj_set_style_pad_hor(btn, 12, 0);
+      lv_obj_set_style_pad_ver(btn, 8, 0);
+
+      String lbl = "> " + blk.text;
+      lv_obj_t* l = lv_label_create(btn);
+      lv_label_set_text(l, lbl.c_str());
+      lv_obj_set_width(l, 700);
+      lv_obj_set_style_text_font(l, &font_sg_16, 0);
+      lv_obj_set_style_text_color(l, C(th.text), 0);
+
+      char* hrefDup = strdup(blk.href.c_str());
+      lv_obj_add_event_cb(btn, [](lv_event_t* e) {
+        const char* u = (const char*)lv_event_get_user_data(e);
+        if (u && s_webStatsLbl) lv_label_set_text(s_webStatsLbl, "STREAMING DESDE RED / SD...");
+        if (u) WebEngine::openUrl(String(u));
+      }, LV_EVENT_CLICKED, hrefDup);
+      lv_obj_add_event_cb(btn, [](lv_event_t* e) {
+        free(lv_event_get_user_data(e));
+      }, LV_EVENT_DELETE, hrefDup);
+    } else if (blk.type == WebBlockType::HEADING) {
+      lv_obj_t* l = lv_label_create(s_webViewBox);
+      lv_label_set_text(l, blk.text.c_str());
+      lv_obj_set_width(l, 730);
+      lv_obj_set_style_text_font(l, &font_sg_20, 0);
+      lv_obj_set_style_text_color(l, C(th.accent2), 0);
+    } else {
+      lv_obj_t* l = lv_label_create(s_webViewBox);
+      String txt = (blk.type == WebBlockType::LIST_ITEM) ? ("- " + blk.text) : blk.text;
+      lv_label_set_text(l, txt.c_str());
+      lv_obj_set_width(l, 730);
+      lv_obj_set_style_text_font(l, &font_sg_16, 0);
+      lv_obj_set_style_text_color(l, C(th.text), 0);
+    }
+  }
+}
+
+static void openSDFilesBrowserModal() {
+  closeModalAndKeyboard();
+  const auto& th = ThemeEngine::current();
+  WebEngine::refreshSDFileList();
+
+  s_modalOverlay = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(s_modalOverlay, 800, 480);
+  styleFlatBox(s_modalOverlay, th.bg, th.border, 0);
+  lv_obj_set_style_pad_all(s_modalOverlay, 18, 0);
+  lv_obj_remove_flag(s_modalOverlay, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* h = lv_label_create(s_modalOverlay);
+  lv_label_set_text(h, "ARCHIVOS LOCALES MICROSD (/web/saved)");
+  lv_obj_set_style_text_font(h, &font_doto_28, 0);
+  lv_obj_set_style_text_color(h, C(th.text), 0);
+
+  lv_obj_t* closeBtn = lv_btn_create(s_modalOverlay);
+  lv_obj_set_size(closeBtn, 110, 36);
+  lv_obj_align(closeBtn, LV_ALIGN_TOP_RIGHT, 0, 0);
+  styleFlatBox(closeBtn, th.surface2, th.border, 2);
+  lv_obj_t* cl = lv_label_create(closeBtn);
+  lv_label_set_text(cl, "CERRAR X");
+  lv_obj_set_style_text_font(cl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(cl, C(th.text), 0);
+  lv_obj_center(cl);
+  lv_obj_add_event_cb(closeBtn, [](lv_event_t*) { closeModalAndKeyboard(); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* list = lv_obj_create(s_modalOverlay);
+  lv_obj_set_pos(list, 0, 52);
+  lv_obj_set_size(list, 764, 386);
+  lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(list, 0, 0);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 8, 0);
+
+  if (WebEngine::g_sdFiles.empty()) {
+    lv_obj_t* emp = lv_label_create(list);
+    lv_label_set_text(emp, BoardHAL::g_state.sd_ok
+      ? "No hay archivos en /web/saved/. Pulsa 'GUARDAR' en cualquier página o copia archivos .html/.xml/.json ahí."
+      : "No se detectó tarjeta MicroSD en FAT32.");
+    lv_obj_set_width(emp, 720);
+    lv_obj_set_style_text_font(emp, &font_sg_16, 0);
+    lv_obj_set_style_text_color(emp, C(th.muted), 0);
+    return;
+  }
+
+  for (const auto& fpath : WebEngine::g_sdFiles) {
+    lv_obj_t* row = lv_btn_create(list);
+    lv_obj_set_size(row, 740, 48);
+    styleFlatBox(row, th.surface, th.border, 2);
+    lv_obj_set_style_pad_hor(row, 14, 0);
+    lv_obj_t* fl = lv_label_create(row);
+    lv_label_set_text(fl, fpath.c_str());
+    lv_obj_set_style_text_font(fl, &font_sg_16, 0);
+    lv_obj_set_style_text_color(fl, C(th.text), 0);
+    lv_obj_align(fl, LV_ALIGN_LEFT_MID, 0, 0);
+
+    String sdUrl = "sd://" + fpath;
+    char* uDup = strdup(sdUrl.c_str());
+    lv_obj_add_event_cb(row, [](lv_event_t* e) {
+      const char* u = (const char*)lv_event_get_user_data(e);
+      if (u) WebEngine::openUrl(String(u));
+      closeModalAndKeyboard();
+    }, LV_EVENT_CLICKED, uDup);
+    lv_obj_add_event_cb(row, [](lv_event_t* e) { free(lv_event_get_user_data(e)); }, LV_EVENT_DELETE, uDup);
   }
 }
 
 static void buildWebBrowser() {
   const auto& th = ThemeEngine::current();
-  s_webUrlTa = s_webTitleLbl = s_webBodyLbl = nullptr;
+  s_webUrlTa = s_webStatsLbl = s_webViewBox = nullptr;
 
   lv_obj_t* bar = lv_obj_create(s_content);
-  lv_obj_set_size(bar, 800, 56);
+  lv_obj_set_size(bar, 800, 54);
   lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
   styleFlatBox(bar, th.surface, th.border, 0);
   lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, 0);
-  lv_obj_set_style_pad_hor(bar, 12, 0);
+  lv_obj_set_style_pad_hor(bar, 10, 0);
   lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
-  lv_obj_t* back = lv_btn_create(bar);
-  lv_obj_set_size(back, 90, 36);
-  lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
-  styleFlatBox(back, th.surface2, th.border, 2);
-  lv_obj_t* bl = lv_label_create(back);
-  lv_label_set_text(bl, "<- HOME");
-  lv_obj_set_style_text_font(bl, &font_sm_12, 0);
+  lv_obj_t* homeBtn = lv_btn_create(bar);
+  lv_obj_set_size(homeBtn, 68, 36);
+  lv_obj_align(homeBtn, LV_ALIGN_LEFT_MID, 0, 0);
+  styleFlatBox(homeBtn, th.surface2, th.border, 2);
+  lv_obj_t* hl = lv_label_create(homeBtn);
+  lv_label_set_text(hl, "HOME");
+  lv_obj_set_style_text_font(hl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(hl, C(th.text), 0);
+  lv_obj_center(hl);
+  lv_obj_add_event_cb(homeBtn, [](lv_event_t*) { closeModalAndKeyboard(); navigateTo(Page::START_TILES); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* backBtn = lv_btn_create(bar);
+  lv_obj_set_size(backBtn, 46, 36);
+  lv_obj_align(backBtn, LV_ALIGN_LEFT_MID, 74, 0);
+  styleFlatBox(backBtn, th.surface2, th.border, 2);
+  lv_obj_t* bl = lv_label_create(backBtn);
+  lv_label_set_text(bl, "<");
+  lv_obj_set_style_text_font(bl, &font_sm_14, 0);
   lv_obj_set_style_text_color(bl, C(th.text), 0);
   lv_obj_center(bl);
-  lv_obj_add_event_cb(back, [](lv_event_t*) { closeModalAndKeyboard(); navigateTo(Page::START_TILES); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(backBtn, [](lv_event_t*) {
+    if (WebEngine::canGoBack()) {
+      if (s_webStatsLbl) lv_label_set_text(s_webStatsLbl, "VOLVIENDO...");
+      WebEngine::goBack();
+    }
+  }, LV_EVENT_CLICKED, nullptr);
 
   s_webUrlTa = lv_textarea_create(bar);
-  lv_obj_set_size(s_webUrlTa, 560, 36);
-  lv_obj_align(s_webUrlTa, LV_ALIGN_LEFT_MID, 102, 0);
+  lv_obj_set_size(s_webUrlTa, 434, 36);
+  lv_obj_align(s_webUrlTa, LV_ALIGN_LEFT_MID, 126, 0);
   lv_textarea_set_one_line(s_webUrlTa, true);
-  lv_textarea_set_text(s_webUrlTa, g_cfg.browserHomeUrl.c_str());
+  lv_textarea_set_placeholder_text(s_webUrlTa, "URL o búsqueda (DuckDuckGo)...");
+  lv_textarea_set_text(s_webUrlTa, WebEngine::g_currentUrl.length() ? WebEngine::g_currentUrl.c_str() : g_cfg.browserHomeUrl.c_str());
   styleFlatBox(s_webUrlTa, th.bg, th.border, 2);
   lv_obj_set_style_text_color(s_webUrlTa, C(th.text), 0);
   lv_obj_set_style_text_font(s_webUrlTa, &font_sm_14, 0);
 
-  auto goAction = [](lv_event_t*) {
-    if (!s_webUrlTa) return;
-    String url = lv_textarea_get_text(s_webUrlTa);
-    if (s_webTitleLbl) lv_label_set_text(s_webTitleLbl, "CARGANDO PÁGINA...");
-    if (s_webBodyLbl)  lv_label_set_text(s_webBodyLbl, "Conectando vía Wi-Fi...");
-    NetServices::fetchWebPage(url);
-  };
-
   lv_obj_add_event_cb(s_webUrlTa, [](lv_event_t* e) {
     lv_obj_t* t = (lv_obj_t*)lv_event_get_target(e);
     attachKeyboard(t, [](lv_obj_t* input) {
-      if (input) NetServices::fetchWebPage(String(lv_textarea_get_text(input)));
+      if (input) {
+        if (s_webStatsLbl) lv_label_set_text(s_webStatsLbl, "CONECTANDO Y PARSEANDO...");
+        WebEngine::openUrl(String(lv_textarea_get_text(input)));
+      }
     });
   }, LV_EVENT_FOCUSED, nullptr);
 
   lv_obj_t* goBtn = lv_btn_create(bar);
-  lv_obj_set_size(goBtn, 96, 36);
-  lv_obj_align(goBtn, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_set_size(goBtn, 62, 36);
+  lv_obj_align(goBtn, LV_ALIGN_RIGHT_MID, -148, 0);
   styleFlatBox(goBtn, th.accent, th.accent, 2);
   lv_obj_t* gl = lv_label_create(goBtn);
-  lv_label_set_text(gl, "IR ->");
+  lv_label_set_text(gl, "IR");
   lv_obj_set_style_text_font(gl, &font_sm_14, 0);
   lv_obj_set_style_text_color(gl, C(0xFFFFFF), 0);
   lv_obj_center(gl);
-  lv_obj_add_event_cb(goBtn, goAction, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(goBtn, [](lv_event_t*) {
+    if (!s_webUrlTa) return;
+    if (s_webStatsLbl) lv_label_set_text(s_webStatsLbl, "CONECTANDO Y PARSEANDO...");
+    WebEngine::openUrl(String(lv_textarea_get_text(s_webUrlTa)));
+  }, LV_EVENT_CLICKED, nullptr);
 
-  // Quick Bookmarks Strip
+  lv_obj_t* saveBtn = lv_btn_create(bar);
+  lv_obj_set_size(saveBtn, 72, 36);
+  lv_obj_align(saveBtn, LV_ALIGN_RIGHT_MID, -70, 0);
+  styleFlatBox(saveBtn, th.surface2, th.border, 2);
+  lv_obj_t* svl = lv_label_create(saveBtn);
+  lv_label_set_text(svl, "GUARDAR");
+  lv_obj_set_style_text_font(svl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(svl, C(th.text), 0);
+  lv_obj_center(svl);
+  lv_obj_add_event_cb(saveBtn, [](lv_event_t*) {
+    bool ok = WebEngine::saveCurrentCacheToSD();
+    if (s_webStatsLbl) lv_label_set_text(s_webStatsLbl, ok ? "GUARDADO EN /web/saved/" : "SIN MICROSD O CACHÉ VACÍA");
+  }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* sdBtn = lv_btn_create(bar);
+  lv_obj_set_size(sdBtn, 64, 36);
+  lv_obj_align(sdBtn, LV_ALIGN_RIGHT_MID, 0, 0);
+  styleFlatBox(sdBtn, th.surface2, th.accent, 2);
+  lv_obj_t* sdl = lv_label_create(sdBtn);
+  lv_label_set_text(sdl, "SD");
+  lv_obj_set_style_text_font(sdl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(sdl, C(th.accent), 0);
+  lv_obj_center(sdl);
+  lv_obj_add_event_cb(sdBtn, [](lv_event_t*) { openSDFilesBrowserModal(); }, LV_EVENT_CLICKED, nullptr);
+
+  // Dynamic Bookmarks Strip (loaded from MicroSD /web/bookmarks.json or defaults)
   lv_obj_t* bm = lv_obj_create(s_content);
-  lv_obj_set_pos(bm, 14, 66);
-  lv_obj_set_size(bm, 772, 42);
+  lv_obj_set_pos(bm, 12, 60);
+  lv_obj_set_size(bm, 776, 38);
   lv_obj_set_style_bg_opa(bm, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(bm, 0, 0);
   lv_obj_set_style_pad_all(bm, 0, 0);
   lv_obj_set_flex_flow(bm, LV_FLEX_FLOW_ROW);
-  lv_obj_set_style_pad_column(bm, 10, 0);
-  lv_obj_remove_flag(bm, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_pad_column(bm, 8, 0);
 
-  struct Bookmark { const char* name; const char* url; };
-  static const Bookmark BMS[] = {
-    {"Example.com",   "http://example.com"},
-    {"Mi IP (JSON)",  "http://httpbin.org/ip"},
-    {"Wikipedia ESP", "https://es.wikipedia.org/wiki/ESP32"},
-    {"Hacker News",   "https://news.ycombinator.com"}
-  };
-
-  for (size_t i = 0; i < sizeof(BMS) / sizeof(BMS[0]); i++) {
+  for (size_t i = 0; i < WebEngine::g_bookmarks.size(); i++) {
     lv_obj_t* b = lv_btn_create(bm);
-    lv_obj_set_size(b, 184, 34);
+    lv_obj_set_size(b, 148, 32);
     styleFlatBox(b, th.surface, th.border, 2);
     lv_obj_t* l = lv_label_create(b);
-    lv_label_set_text(l, BMS[i].name);
+    lv_label_set_text(l, WebEngine::g_bookmarks[i].name.c_str());
     lv_obj_set_style_text_font(l, &font_sm_12, 0);
     lv_obj_set_style_text_color(l, C(th.text), 0);
     lv_obj_center(l);
     lv_obj_add_event_cb(b, [](lv_event_t* e) {
-      const char* u = (const char*)lv_event_get_user_data(e);
-      if (s_webUrlTa) lv_textarea_set_text(s_webUrlTa, u);
-      if (s_webTitleLbl) lv_label_set_text(s_webTitleLbl, "CARGANDO...");
-      NetServices::fetchWebPage(String(u));
-    }, LV_EVENT_CLICKED, (void*)BMS[i].url);
+      size_t idx = (size_t)(uintptr_t)lv_event_get_user_data(e);
+      if (idx < WebEngine::g_bookmarks.size()) {
+        if (s_webStatsLbl) lv_label_set_text(s_webStatsLbl, "CARGANDO STREAM...");
+        WebEngine::openUrl(WebEngine::g_bookmarks[idx].url);
+      }
+    }, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
   }
 
-  // Reader Viewport
-  lv_obj_t* view = lv_obj_create(s_content);
-  lv_obj_set_pos(view, 14, 114);
-  lv_obj_set_size(view, 772, 316);
-  styleFlatBox(view, th.surface, th.border, 2);
-  lv_obj_set_style_pad_all(view, 16, 0);
-  lv_obj_set_flex_flow(view, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(view, 10, 0);
+  // Stats Telemetry Bar
+  s_webStatsLbl = lv_label_create(s_content);
+  lv_obj_set_pos(s_webStatsLbl, 14, 102);
+  lv_label_set_text(s_webStatsLbl, WebEngine::g_pageStats.c_str());
+  lv_obj_set_style_text_font(s_webStatsLbl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(s_webStatsLbl, C(th.muted), 0);
 
-  s_webTitleLbl = lv_label_create(view);
-  lv_obj_set_width(s_webTitleLbl, 730);
-  lv_obj_set_style_text_font(s_webTitleLbl, &font_sg_20, 0);
-  lv_obj_set_style_text_color(s_webTitleLbl, C(th.accent), 0);
-
-  s_webBodyLbl = lv_label_create(view);
-  lv_obj_set_width(s_webBodyLbl, 730);
-  lv_obj_set_style_text_font(s_webBodyLbl, &font_sg_16, 0);
-  lv_obj_set_style_text_color(s_webBodyLbl, C(th.text), 0);
+  // Semantic Blocks Reader Viewport
+  s_webViewBox = lv_obj_create(s_content);
+  lv_obj_set_pos(s_webViewBox, 12, 120);
+  lv_obj_set_size(s_webViewBox, 776, 314);
+  styleFlatBox(s_webViewBox, th.surface, th.border, 2);
+  lv_obj_set_style_pad_all(s_webViewBox, 14, 0);
+  lv_obj_set_flex_flow(s_webViewBox, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(s_webViewBox, 8, 0);
 
   updateWebUI();
 }
 
 // ============================================================================
-// PAGE 6: CALENDARIO Y FECHAS ESPECIALES (NAVIDAD, AÑO NUEVO, HALLOWEEN, CUMPLE)
+// PAGE 6: CALENDARIO MENSUAL INTERACTIVO + EVENTOS (MicroSD + NVS)
 // ============================================================================
+static void openAddEventModal() {
+  closeModalAndKeyboard();
+  const auto& th = ThemeEngine::current();
+
+  s_modalOverlay = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(s_modalOverlay, 800, 208);
+  lv_obj_align(s_modalOverlay, LV_ALIGN_TOP_MID, 0, 0);
+  styleFlatBox(s_modalOverlay, th.bg, th.border, 0);
+  lv_obj_set_style_pad_all(s_modalOverlay, 12, 0);
+  lv_obj_remove_flag(s_modalOverlay, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* card = lv_obj_create(s_modalOverlay);
+  lv_obj_set_size(card, 772, 184);
+  lv_obj_center(card);
+  styleFlatBox(card, th.surface, th.accent, 2);
+  lv_obj_set_style_pad_all(card, 14, 0);
+  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+  char hdr[64];
+  snprintf(hdr, sizeof(hdr), "NUEVO EVENTO // %02d/%02d/%04d", s_calSelDay, s_calMonth, s_calYear);
+  lv_obj_t* title = lv_label_create(card);
+  lv_label_set_text(title, hdr);
+  lv_obj_set_style_text_font(title, &font_sg_20, 0);
+  lv_obj_set_style_text_color(title, C(th.text), 0);
+
+  lv_obj_t* ta = lv_textarea_create(card);
+  lv_obj_set_size(ta, 740, 44);
+  lv_obj_align(ta, LV_ALIGN_TOP_LEFT, 0, 42);
+  lv_textarea_set_one_line(ta, true);
+  lv_textarea_set_placeholder_text(ta, "Escribe el recordatorio o punto importante...");
+  styleFlatBox(ta, th.bg, th.accent, 2);
+  lv_obj_set_style_text_color(ta, C(th.text), 0);
+  lv_obj_set_style_text_font(ta, &font_sg_20, 0);
+
+  lv_obj_t* cancelBtn = lv_btn_create(card);
+  lv_obj_set_size(cancelBtn, 150, 40);
+  lv_obj_align(cancelBtn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+  styleFlatBox(cancelBtn, th.surface2, th.border, 2);
+  lv_obj_t* lc = lv_label_create(cancelBtn);
+  lv_label_set_text(lc, "CANCELAR");
+  lv_obj_set_style_text_font(lc, &font_sm_14, 0);
+  lv_obj_set_style_text_color(lc, C(th.text), 0);
+  lv_obj_center(lc);
+  lv_obj_add_event_cb(cancelBtn, [](lv_event_t*) { closeModalAndKeyboard(); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* saveBtn = lv_btn_create(card);
+  lv_obj_set_size(saveBtn, 200, 40);
+  lv_obj_align(saveBtn, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+  styleFlatBox(saveBtn, th.accent, th.accent, 2);
+  lv_obj_t* ls = lv_label_create(saveBtn);
+  lv_label_set_text(ls, "GUARDAR EVENTO");
+  lv_obj_set_style_text_font(ls, &font_sm_14, 0);
+  lv_obj_set_style_text_color(ls, C(0xFFFFFF), 0);
+  lv_obj_center(ls);
+
+  auto submitEv = [](lv_obj_t* input) {
+    if (!input) return;
+    String txt = lv_textarea_get_text(input);
+    PIMStorage::addEvent((uint16_t)s_calYear, (uint8_t)s_calMonth, (uint8_t)s_calSelDay, txt);
+    closeModalAndKeyboard();
+    navigateTo(Page::CALENDAR_EVENTS);
+  };
+  lv_obj_add_event_cb(saveBtn, [](lv_event_t* e) {
+    lv_obj_t* input = (lv_obj_t*)lv_event_get_user_data(e);
+    if (!input) return;
+    PIMStorage::addEvent((uint16_t)s_calYear, (uint8_t)s_calMonth, (uint8_t)s_calSelDay, String(lv_textarea_get_text(input)));
+    closeModalAndKeyboard();
+    navigateTo(Page::CALENDAR_EVENTS);
+  }, LV_EVENT_CLICKED, ta);
+  attachKeyboard(ta, submitEv);
+}
+
 static void buildCalendarEvents() {
   const auto& th = ThemeEngine::current();
 
+  // Seed calendar with current NTP date once
+  time_t now = time(nullptr);
+  struct tm ti;
+  localtime_r(&now, &ti);
+  int todayY = (ti.tm_year >= 120) ? (ti.tm_year + 1900) : 2026;
+  int todayM = (ti.tm_year >= 120) ? (ti.tm_mon + 1)     : 12;
+  int todayD = (ti.tm_year >= 120) ? ti.tm_mday          : 5;
+  if (!s_calInitDone) {
+    s_calYear = todayY; s_calMonth = todayM; s_calSelDay = todayD;
+    s_calInitDone = true;
+  }
+
+  static const char* MONTH_NAMES[] = {
+    "ENERO","FEBRERO","MARZO","ABRIL","MAYO","JUNIO",
+    "JULIO","AGOSTO","SEPTIEMBRE","OCTUBRE","NOVIEMBRE","DICIEMBRE"
+  };
+
   lv_obj_t* top = lv_obj_create(s_content);
-  lv_obj_set_size(top, 800, 56);
+  lv_obj_set_size(top, 800, 54);
   lv_obj_align(top, LV_ALIGN_TOP_MID, 0, 0);
   styleFlatBox(top, th.bg, th.border, 0);
   lv_obj_set_style_border_side(top, LV_BORDER_SIDE_BOTTOM, 0);
-  lv_obj_set_style_pad_hor(top, 18, 0);
+  lv_obj_set_style_pad_hor(top, 14, 0);
   lv_obj_remove_flag(top, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* back = lv_btn_create(top);
-  lv_obj_set_size(back, 118, 34);
+  lv_obj_set_size(back, 102, 34);
   lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
   styleFlatBox(back, th.surface2, th.border, 2);
   lv_obj_t* bl = lv_label_create(back);
@@ -1847,68 +2165,358 @@ static void buildCalendarEvents() {
   lv_obj_center(bl);
   lv_obj_add_event_cb(back, [](lv_event_t*) { navigateTo(Page::START_TILES); }, LV_EVENT_CLICKED, nullptr);
 
+  lv_obj_t* prevM = lv_btn_create(top);
+  lv_obj_set_size(prevM, 40, 34);
+  lv_obj_align(prevM, LV_ALIGN_LEFT_MID, 114, 0);
+  styleFlatBox(prevM, th.surface2, th.border, 2);
+  lv_obj_t* pml = lv_label_create(prevM);
+  lv_label_set_text(pml, "<");
+  lv_obj_set_style_text_font(pml, &font_sm_14, 0);
+  lv_obj_set_style_text_color(pml, C(th.text), 0);
+  lv_obj_center(pml);
+  lv_obj_add_event_cb(prevM, [](lv_event_t*) {
+    s_calMonth--; if (s_calMonth < 1) { s_calMonth = 12; s_calYear--; }
+    s_calSelDay = 1;
+    navigateTo(Page::CALENDAR_EVENTS);
+  }, LV_EVENT_CLICKED, nullptr);
+
+  char mTitle[32];
+  snprintf(mTitle, sizeof(mTitle), "%s %d", MONTH_NAMES[(s_calMonth - 1) % 12], s_calYear);
   lv_obj_t* ttl = lv_label_create(top);
-  lv_label_set_text(ttl, "FECHAS Y TEMAS");
+  lv_label_set_text(ttl, mTitle);
   lv_obj_set_style_text_font(ttl, &font_doto_28, 0);
   lv_obj_set_style_text_color(ttl, C(th.text), 0);
-  lv_obj_align(ttl, LV_ALIGN_LEFT_MID, 138, 0);
+  lv_obj_align(ttl, LV_ALIGN_LEFT_MID, 166, 0);
 
-  struct HolidayCard { const char* name; const char* dateStr; uint8_t themeId; };
-  char bdayStr[32];
-  snprintf(bdayStr, sizeof(bdayStr), "%02d / %02d · %s", g_cfg.bdayDay, g_cfg.bdayMonth, g_cfg.ownerName.c_str());
+  lv_obj_t* nextM = lv_btn_create(top);
+  lv_obj_set_size(nextM, 40, 34);
+  lv_obj_align(nextM, LV_ALIGN_RIGHT_MID, -252, 0);
+  styleFlatBox(nextM, th.surface2, th.border, 2);
+  lv_obj_t* nml = lv_label_create(nextM);
+  lv_label_set_text(nml, ">");
+  lv_obj_set_style_text_font(nml, &font_sm_14, 0);
+  lv_obj_set_style_text_color(nml, C(th.text), 0);
+  lv_obj_center(nml);
+  lv_obj_add_event_cb(nextM, [](lv_event_t*) {
+    s_calMonth++; if (s_calMonth > 12) { s_calMonth = 1; s_calYear++; }
+    s_calSelDay = 1;
+    navigateTo(Page::CALENDAR_EVENTS);
+  }, LV_EVENT_CLICKED, nullptr);
 
-  const HolidayCard CARDS[] = {
-    {"NAVIDAD",    "25 DE DICIEMBRE",  THEME_NAVIDAD},
-    {"AÑO NUEVO",  "01 DE ENERO",      THEME_ANO_NUEVO},
-    {"HALLOWEEN",  "31 DE OCTUBRE",    THEME_HALLOWEEN},
-    {"CUMPLEAÑOS", bdayStr,            THEME_CUMPLEANOS}
-  };
+  lv_obj_t* addBtn = lv_btn_create(top);
+  lv_obj_set_size(addBtn, 134, 34);
+  lv_obj_align(addBtn, LV_ALIGN_RIGHT_MID, -108, 0);
+  styleFlatBox(addBtn, th.accent, th.accent, 2);
+  lv_obj_t* adl = lv_label_create(addBtn);
+  lv_label_set_text(adl, "+ EVENTO");
+  lv_obj_set_style_text_font(adl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(adl, C(0xFFFFFF), 0);
+  lv_obj_center(adl);
+  lv_obj_add_event_cb(addBtn, [](lv_event_t*) { openAddEventModal(); }, LV_EVENT_CLICKED, nullptr);
 
-  for (int i = 0; i < 4; i++) {
-    const auto& p = ThemeEngine::get(CARDS[i].themeId);
-    int col = i % 2;
-    int row = i / 2;
+  lv_obj_t* thBtn = lv_btn_create(top);
+  lv_obj_set_size(thBtn, 98, 34);
+  lv_obj_align(thBtn, LV_ALIGN_RIGHT_MID, 0, 0);
+  styleFlatBox(thBtn, th.surface2, th.accent, 2);
+  lv_obj_t* thl = lv_label_create(thBtn);
+  lv_label_set_text(thl, "TEMAS");
+  lv_obj_set_style_text_font(thl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(thl, C(th.accent), 0);
+  lv_obj_center(thl);
+  lv_obj_add_event_cb(thBtn, [](lv_event_t*) { navigateTo(Page::SETTINGS, SettingsTab::THEMES); }, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t* card = lv_obj_create(s_content);
-    lv_obj_set_pos(card, 20 + col * 386, 76 + row * 176);
-    lv_obj_set_size(card, 372, 160);
-    styleFlatBox(card, p.surface, p.accent, 2);
-    lv_obj_set_style_pad_all(card, 16, 0);
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+  // LEFT: 7-Column Monthly Grid (452 x 372)
+  lv_obj_t* calBox = lv_obj_create(s_content);
+  lv_obj_set_pos(calBox, 14, 64);
+  lv_obj_set_size(calBox, 452, 368);
+  styleFlatBox(calBox, th.surface, th.border, 2);
+  lv_obj_set_style_pad_all(calBox, 10, 0);
+  lv_obj_remove_flag(calBox, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t* ln = lv_label_create(card);
-    lv_label_set_text(ln, CARDS[i].name);
-    lv_obj_set_style_text_font(ln, &font_doto_28, 0);
-    lv_obj_set_style_text_color(ln, C(p.text), 0);
+  static const char* DOW[7] = {"LU","MA","MI","JU","VI","SA","DO"};
+  for (int c = 0; c < 7; c++) {
+    lv_obj_t* dl = lv_label_create(calBox);
+    lv_label_set_text(dl, DOW[c]);
+    lv_obj_set_style_text_font(dl, &font_sm_12, 0);
+    lv_obj_set_style_text_color(dl, C(c >= 5 ? th.accent : th.muted), 0);
+    lv_obj_set_pos(dl, 18 + c * 62, 4);
+  }
 
-    lv_obj_t* ld = lv_label_create(card);
-    lv_label_set_text(ld, CARDS[i].dateStr);
-    lv_obj_set_style_text_font(ld, &font_sm_14, 0);
-    lv_obj_set_style_text_color(ld, C(p.accent2), 0);
-    lv_obj_align(ld, LV_ALIGN_TOP_LEFT, 0, 38);
+  int startCol = PIMStorage::firstWeekdayMon0(s_calYear, s_calMonth);
+  int numDays  = PIMStorage::daysInMonth(s_calYear, s_calMonth);
+  for (int d = 1; d <= numDays; d++) {
+    int slot = startCol + (d - 1);
+    int col = slot % 7;
+    int row = slot / 7;
+    bool isToday = (s_calYear == todayY && s_calMonth == todayM && d == todayD);
+    bool isSel   = (d == s_calSelDay);
+    bool hasEv   = PIMStorage::dayHasEvents(s_calYear, s_calMonth, d);
 
-    lv_obj_t* applyBtn = lv_btn_create(card);
-    lv_obj_set_size(applyBtn, 200, 40);
-    lv_obj_align(applyBtn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    styleFlatBox(applyBtn, p.accent, p.accent, 2);
-    lv_obj_t* al = lv_label_create(applyBtn);
-    lv_label_set_text(al, "APLICAR ESTE TEMA");
-    lv_obj_set_style_text_font(al, &font_sm_12, 0);
-    lv_obj_set_style_text_color(al, C(0xFFFFFF), 0);
-    lv_obj_center(al);
+    lv_obj_t* cell = lv_btn_create(calBox);
+    lv_obj_set_pos(cell, 4 + col * 62, 28 + row * 52);
+    lv_obj_set_size(cell, 56, 46);
+    styleFlatBox(cell, isSel ? th.accent : th.bg, isToday ? th.accent2 : (isSel ? th.accent : th.border), 2);
+    lv_obj_set_style_border_width(cell, isToday ? 2 : 1, 0);
+    lv_obj_remove_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_add_event_cb(applyBtn, [](lv_event_t* e) {
-      uint8_t id = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
-      g_cfg.themeId = id;
-      g_cfg.save();
-      ThemeEngine::set(id);
-      applyThemeAndRefresh();
-    }, LV_EVENT_CLICKED, (void*)(uintptr_t)CARDS[i].themeId);
+    char numBuf[4];
+    snprintf(numBuf, sizeof(numBuf), "%d", d);
+    lv_obj_t* nl = lv_label_create(cell);
+    lv_label_set_text(nl, numBuf);
+    lv_obj_set_style_text_font(nl, &font_sg_16, 0);
+    lv_obj_set_style_text_color(nl, C(isSel ? 0xFFFFFF : th.text), 0);
+    lv_obj_align(nl, LV_ALIGN_CENTER, 0, hasEv ? -4 : 0);
+
+    if (hasEv) {
+      lv_obj_t* dot = lv_obj_create(cell);
+      lv_obj_set_size(dot, 6, 6);
+      lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, 0, -3);
+      styleFlatBox(dot, isSel ? 0xFFFFFF : th.accent, isSel ? 0xFFFFFF : th.accent, LV_RADIUS_CIRCLE);
+      lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+    }
+
+    lv_obj_add_event_cb(cell, [](lv_event_t* e) {
+      s_calSelDay = (int)(uintptr_t)lv_event_get_user_data(e);
+      navigateTo(Page::CALENDAR_EVENTS);
+    }, LV_EVENT_CLICKED, (void*)(uintptr_t)d);
+  }
+
+  // RIGHT: Selected Day Events Panel (308 x 368)
+  lv_obj_t* evBox = lv_obj_create(s_content);
+  lv_obj_set_pos(evBox, 478, 64);
+  lv_obj_set_size(evBox, 308, 368);
+  styleFlatBox(evBox, th.surface, th.border, 2);
+  lv_obj_set_style_pad_all(evBox, 14, 0);
+  lv_obj_set_flex_flow(evBox, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(evBox, 8, 0);
+
+  char dayHdr[48];
+  snprintf(dayHdr, sizeof(dayHdr), "DÍA %02d / %02d / %04d", s_calSelDay, s_calMonth, s_calYear);
+  lv_obj_t* dh = lv_label_create(evBox);
+  lv_label_set_text(dh, dayHdr);
+  lv_obj_set_style_text_font(dh, &font_sm_14, 0);
+  lv_obj_set_style_text_color(dh, C(th.accent), 0);
+
+  int shown = 0;
+  for (size_t i = 0; i < PIMStorage::g_events.size(); i++) {
+    const auto& ev = PIMStorage::g_events[i];
+    if (ev.month == s_calMonth && ev.day == s_calSelDay && (ev.year == 0 || ev.year == s_calYear)) {
+      shown++;
+      lv_obj_t* item = lv_obj_create(evBox);
+      lv_obj_set_size(item, 276, 52);
+      styleFlatBox(item, th.surface2, th.border, 2);
+      lv_obj_set_style_pad_hor(item, 10, 0);
+      lv_obj_remove_flag(item, LV_OBJ_FLAG_SCROLLABLE);
+
+      lv_obj_t* el = lv_label_create(item);
+      lv_label_set_text(el, ev.title.c_str());
+      lv_obj_set_width(el, 212);
+      lv_label_set_long_mode(el, LV_LABEL_LONG_DOT);
+      lv_obj_set_style_text_font(el, &font_sg_16, 0);
+      lv_obj_set_style_text_color(el, C(th.text), 0);
+      lv_obj_align(el, LV_ALIGN_LEFT_MID, 0, 0);
+
+      lv_obj_t* del = lv_btn_create(item);
+      lv_obj_set_size(del, 34, 34);
+      lv_obj_align(del, LV_ALIGN_RIGHT_MID, 0, 0);
+      styleFlatBox(del, th.bg, th.accent, 2);
+      lv_obj_t* dl = lv_label_create(del);
+      lv_label_set_text(dl, "X");
+      lv_obj_set_style_text_font(dl, &font_sm_12, 0);
+      lv_obj_set_style_text_color(dl, C(th.accent), 0);
+      lv_obj_center(dl);
+      lv_obj_add_event_cb(del, [](lv_event_t* e) {
+        size_t idx = (size_t)(uintptr_t)lv_event_get_user_data(e);
+        PIMStorage::deleteEventAt(idx);
+        navigateTo(Page::CALENDAR_EVENTS);
+      }, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
+    }
+  }
+
+  if (shown == 0) {
+    lv_obj_t* emp = lv_label_create(evBox);
+    lv_label_set_text(emp, "Sin eventos anotados este día.\nPulsa '+ EVENTO' arriba para guardar un punto importante.");
+    lv_obj_set_width(emp, 274);
+    lv_obj_set_style_text_font(emp, &font_sg_16, 0);
+    lv_obj_set_style_text_color(emp, C(th.muted), 0);
   }
 }
 
 // ============================================================================
-// BOOTSCREEN (CARGA DE ENTORNO NOTHING // METRO)
+// PAGE 7: SISTEMA DE NOTAS (PERSISTENTE EN MICROSD + NVS)
+// ============================================================================
+static void buildNotesApp() {
+  const auto& th = ThemeEngine::current();
+  s_noteTitleTa = s_noteBodyTa = nullptr;
+
+  if (PIMStorage::g_notes.empty()) {
+    s_activeNoteId = PIMStorage::createNote("Nueva nota", "");
+  }
+  NoteItem* active = nullptr;
+  for (auto& n : PIMStorage::g_notes) {
+    if (n.id == s_activeNoteId) { active = &n; break; }
+  }
+  if (!active) {
+    active = &PIMStorage::g_notes[0];
+    s_activeNoteId = active->id;
+  }
+
+  lv_obj_t* top = lv_obj_create(s_content);
+  lv_obj_set_size(top, 800, 54);
+  lv_obj_align(top, LV_ALIGN_TOP_MID, 0, 0);
+  styleFlatBox(top, th.bg, th.border, 0);
+  lv_obj_set_style_border_side(top, LV_BORDER_SIDE_BOTTOM, 0);
+  lv_obj_set_style_pad_hor(top, 14, 0);
+  lv_obj_remove_flag(top, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* back = lv_btn_create(top);
+  lv_obj_set_size(back, 102, 34);
+  lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
+  styleFlatBox(back, th.surface2, th.border, 2);
+  lv_obj_t* bl = lv_label_create(back);
+  lv_label_set_text(bl, "<- INICIO");
+  lv_obj_set_style_text_font(bl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(bl, C(th.text), 0);
+  lv_obj_center(bl);
+  lv_obj_add_event_cb(back, [](lv_event_t*) { closeModalAndKeyboard(); navigateTo(Page::START_TILES); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* ttl = lv_label_create(top);
+  lv_label_set_text(ttl, "NOTAS");
+  lv_obj_set_style_text_font(ttl, &font_doto_28, 0);
+  lv_obj_set_style_text_color(ttl, C(th.text), 0);
+  lv_obj_align(ttl, LV_ALIGN_LEFT_MID, 118, 0);
+
+  lv_obj_t* newBtn = lv_btn_create(top);
+  lv_obj_set_size(newBtn, 116, 34);
+  lv_obj_align(newBtn, LV_ALIGN_RIGHT_MID, -228, 0);
+  styleFlatBox(newBtn, th.surface2, th.accent, 2);
+  lv_obj_t* nl = lv_label_create(newBtn);
+  lv_label_set_text(nl, "+ NUEVA");
+  lv_obj_set_style_text_font(nl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(nl, C(th.accent), 0);
+  lv_obj_center(nl);
+  lv_obj_add_event_cb(newBtn, [](lv_event_t*) {
+    s_activeNoteId = PIMStorage::createNote("Nota nueva", "");
+    navigateTo(Page::NOTES);
+  }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* saveBtn = lv_btn_create(top);
+  lv_obj_set_size(saveBtn, 112, 34);
+  lv_obj_align(saveBtn, LV_ALIGN_RIGHT_MID, -108, 0);
+  styleFlatBox(saveBtn, th.accent, th.accent, 2);
+  lv_obj_t* sl = lv_label_create(saveBtn);
+  lv_label_set_text(sl, "GUARDAR");
+  lv_obj_set_style_text_font(sl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(sl, C(0xFFFFFF), 0);
+  lv_obj_center(sl);
+  lv_obj_add_event_cb(saveBtn, [](lv_event_t*) {
+    if (s_noteTitleTa && s_noteBodyTa) {
+      PIMStorage::updateNote(s_activeNoteId, String(lv_textarea_get_text(s_noteTitleTa)), String(lv_textarea_get_text(s_noteBodyTa)));
+      closeModalAndKeyboard();
+      navigateTo(Page::NOTES);
+    }
+  }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* delBtn = lv_btn_create(top);
+  lv_obj_set_size(delBtn, 98, 34);
+  lv_obj_align(delBtn, LV_ALIGN_RIGHT_MID, 0, 0);
+  styleFlatBox(delBtn, th.surface2, th.border, 2);
+  lv_obj_t* dl = lv_label_create(delBtn);
+  lv_label_set_text(dl, "BORRAR");
+  lv_obj_set_style_text_font(dl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(dl, C(th.muted), 0);
+  lv_obj_center(dl);
+  lv_obj_add_event_cb(delBtn, [](lv_event_t*) {
+    PIMStorage::deleteNote(s_activeNoteId);
+    s_activeNoteId = 0;
+    navigateTo(Page::NOTES);
+  }, LV_EVENT_CLICKED, nullptr);
+
+  // LEFT: Saved Notes List (248 x 368)
+  lv_obj_t* list = lv_obj_create(s_content);
+  lv_obj_set_pos(list, 14, 64);
+  lv_obj_set_size(list, 248, 368);
+  styleFlatBox(list, th.surface, th.border, 2);
+  lv_obj_set_style_pad_all(list, 8, 0);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(list, 6, 0);
+
+  for (const auto& n : PIMStorage::g_notes) {
+    bool sel = (n.id == s_activeNoteId);
+    lv_obj_t* row = lv_btn_create(list);
+    lv_obj_set_size(row, 226, 56);
+    styleFlatBox(row, sel ? th.surface2 : th.bg, sel ? th.accent : th.border, 2);
+    lv_obj_set_style_pad_hor(row, 10, 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* lt = lv_label_create(row);
+    lv_label_set_text(lt, n.title.c_str());
+    lv_obj_set_width(lt, 202);
+    lv_label_set_long_mode(lt, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(lt, &font_sg_16, 0);
+    lv_obj_set_style_text_color(lt, C(sel ? th.accent : th.text), 0);
+    lv_obj_align(lt, LV_ALIGN_TOP_LEFT, 0, 6);
+
+    lv_obj_t* lp = lv_label_create(row);
+    lv_label_set_text(lp, n.body.length() ? n.body.c_str() : "(Nota vacía)");
+    lv_obj_set_width(lp, 202);
+    lv_label_set_long_mode(lp, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(lp, &font_sm_12, 0);
+    lv_obj_set_style_text_color(lp, C(th.muted), 0);
+    lv_obj_align(lp, LV_ALIGN_BOTTOM_LEFT, 0, -6);
+
+    lv_obj_add_event_cb(row, [](lv_event_t* e) {
+      s_activeNoteId = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+      navigateTo(Page::NOTES);
+    }, LV_EVENT_CLICKED, (void*)(uintptr_t)n.id);
+  }
+
+  // RIGHT: Note Editor (512 x 368)
+  lv_obj_t* editor = lv_obj_create(s_content);
+  lv_obj_set_pos(editor, 274, 64);
+  lv_obj_set_size(editor, 512, 368);
+  styleFlatBox(editor, th.surface, th.border, 2);
+  lv_obj_set_style_pad_all(editor, 12, 0);
+  lv_obj_remove_flag(editor, LV_OBJ_FLAG_SCROLLABLE);
+
+  s_noteTitleTa = lv_textarea_create(editor);
+  lv_obj_set_size(s_noteTitleTa, 484, 44);
+  lv_obj_align(s_noteTitleTa, LV_ALIGN_TOP_LEFT, 0, 0);
+  lv_textarea_set_one_line(s_noteTitleTa, true);
+  lv_textarea_set_placeholder_text(s_noteTitleTa, "Título de la nota...");
+  lv_textarea_set_text(s_noteTitleTa, active->title.c_str());
+  styleFlatBox(s_noteTitleTa, th.bg, th.border, 2);
+  lv_obj_set_style_text_color(s_noteTitleTa, C(th.accent), 0);
+  lv_obj_set_style_text_font(s_noteTitleTa, &font_sg_20, 0);
+  lv_obj_add_event_cb(s_noteTitleTa, [](lv_event_t* e) {
+    lv_obj_t* t = (lv_obj_t*)lv_event_get_target(e);
+    attachKeyboard(t, [](lv_obj_t*) {
+      if (s_noteTitleTa && s_noteBodyTa) {
+        PIMStorage::updateNote(s_activeNoteId, String(lv_textarea_get_text(s_noteTitleTa)), String(lv_textarea_get_text(s_noteBodyTa)));
+      }
+    });
+  }, LV_EVENT_FOCUSED, nullptr);
+
+  s_noteBodyTa = lv_textarea_create(editor);
+  lv_obj_set_size(s_noteBodyTa, 484, 290);
+  lv_obj_align(s_noteBodyTa, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+  lv_textarea_set_placeholder_text(s_noteBodyTa, "Toca aquí para escribir tu nota...");
+  lv_textarea_set_text(s_noteBodyTa, active->body.c_str());
+  styleFlatBox(s_noteBodyTa, th.bg, th.border, 2);
+  lv_obj_set_style_text_color(s_noteBodyTa, C(th.text), 0);
+  lv_obj_set_style_text_font(s_noteBodyTa, &font_sg_16, 0);
+  lv_obj_add_event_cb(s_noteBodyTa, [](lv_event_t* e) {
+    lv_obj_t* t = (lv_obj_t*)lv_event_get_target(e);
+    attachKeyboard(t, [](lv_obj_t*) {
+      if (s_noteTitleTa && s_noteBodyTa) {
+        PIMStorage::updateNote(s_activeNoteId, String(lv_textarea_get_text(s_noteTitleTa)), String(lv_textarea_get_text(s_noteBodyTa)));
+      }
+    });
+  }, LV_EVENT_FOCUSED, nullptr);
+}
+
+// ============================================================================
+// BOOTSCREEN (CARGA DE ENTORNO NOTHING // METRO v1.5)
 // ============================================================================
 static void buildBootScreen() {
   const auto& th = ThemeEngine::current();
@@ -1918,7 +2526,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "ESP32-S3-7  //  WAVESHARE 800x480  //  LVGL 9.2");
+  lv_label_set_text(topTag, "NOTHING // METRO OS v1.5  ·  METRONET + PIM + 30 FPS");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
@@ -1951,7 +2559,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO ENTORNO NOTHING-METRO...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO ENTORNO NOTHING-METRO v1.5...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -1980,6 +2588,7 @@ void navigateTo(Page page, SettingsTab tab) {
     case Page::YOUTUBE_MUSIC:   buildYouTubeMusic();   break;
     case Page::WEB_BROWSER:     buildWebBrowser();     break;
     case Page::CALENDAR_EVENTS: buildCalendarEvents(); break;
+    case Page::NOTES:           buildNotesApp();       break;
     default:                    buildStartTiles();     break;
   }
 }
@@ -2067,8 +2676,8 @@ void tick() {
     NetServices::g_bleListDirty = false;
     refreshBleListUI();
   }
-  if (NetServices::g_webDirty) {
-    NetServices::g_webDirty = false;
+  if (WebEngine::g_dirty) {
+    WebEngine::g_dirty = false;
     updateWebUI();
   }
   if (NetServices::g_ytmDirty) {

@@ -1,0 +1,7 @@
+[
+  { "name": "Noticias BBC",  "url": "https://feeds.bbci.co.uk/mundo/rss.xml" },
+  { "name": "Wikipedia ESP", "url": "https://es.m.wikipedia.org/wiki/ESP32" },
+  { "name": "Buscar DDG",    "url": "https://html.duckduckgo.com/lite/?q=ESP32-S3" },
+  { "name": "Hacker News",   "url": "https://news.ycombinator.com/rss" },
+  { "name": "Local MicroSD", "url": "sd:///web/saved/bienvenida.html" }
+]

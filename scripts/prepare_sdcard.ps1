@@ -152,15 +152,21 @@ exit
   }
 }
 
-# 3. Copiar archivos de Nothing-Metro OS a la raíz de la MicroSD
-Write-Host "`n=== Copiando archivos de Nothing-Metro OS a ${DriveLetter}:\ ===" -ForegroundColor Cyan
+# 3. Copiar todos los archivos de Nothing-Metro OS (os/, themes/, web/) a la raíz de la MicroSD
+Write-Host "`n=== Copiando archivos de Nothing-Metro OS v1.5 a ${DriveLetter}:\ ===" -ForegroundColor Cyan
 $DstRoot = "${DriveLetter}:\"
 New-Item -ItemType Directory -Force -Path (Join-Path $DstRoot "os") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DstRoot "themes") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $DstRoot "web\saved") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $DstRoot "web\cache") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $DstRoot "data") | Out-Null
 
 Copy-Item (Join-Path $SdSrcDir "os\nothing_metro.bin") (Join-Path $DstRoot "os\nothing_metro.bin") -Force
 if (Test-Path (Join-Path $SdSrcDir "themes\custom.json")) {
   Copy-Item (Join-Path $SdSrcDir "themes\custom.json") (Join-Path $DstRoot "themes\custom.json") -Force
+}
+if (Test-Path (Join-Path $SdSrcDir "web")) {
+  Copy-Item (Join-Path $SdSrcDir "web\*") (Join-Path $DstRoot "web\") -Recurse -Force
 }
 
 # 4. Verificar integridad SHA256
