@@ -50,7 +50,7 @@ directories:
   }
 
   if ($Target -eq "all" -or $Target -eq "os") {
-    Write-Host "`n=== [2/2] Compilando Nothing-Metro OS v1.6 (-O2 velocidad, ota_0 @ 0x210000, 6MB) ===" -ForegroundColor Cyan
+    Write-Host "`n=== [2/2] Compilando MetroSlashOS v2.1 (-O2 velocidad, ota_0 @ 0x210000, 6MB) ===" -ForegroundColor Cyan
     New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
     & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
       --build-property "upload.maximum_size=6291456" `
@@ -61,8 +61,9 @@ directories:
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     New-Item -ItemType Directory -Force -Path "sdcard\os" | Out-Null
+    Copy-Item "build\os\os.ino.bin" "sdcard\os\metroslash_os.bin" -Force
     Copy-Item "build\os\os.ino.bin" "sdcard\os\nothing_metro.bin" -Force
-    Write-Host "`n[OK] Imagen MicroSD exportada en: sdcard\os\nothing_metro.bin" -ForegroundColor Green
+    Write-Host "`n[OK] Imágenes MicroSD exportadas: sdcard\os\metroslash_os.bin + nothing_metro.bin" -ForegroundColor Green
   }
 
   Write-Host "`n=== COMPILACIÓN COMPLETADA SIN ERRORES ===" -ForegroundColor Green

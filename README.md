@@ -3,7 +3,7 @@
 Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3-Touch-LCD-7** (800×480 RGB565, táctil capacitivo GT911, expansor I²C CH422G/CH32V003, 16 MB Flash, 8 MB Octal PSRAM a 80 MHz, MicroSD con Hot-Plug), fusionando la claridad tipográfica de **NothingOS** (`Doto`, `Space Grotesk`, `Space Mono`) con el lenguaje visual y modular de **Metro UI**.
 
 > **Repositorio oficial:** `https://github.com/bm0x/MetroSlashOS`  
-> **Última versión compilada:** `v2.0.1` *(en evolución hacia `v2.1`: Home minimalista personalizable + OTA automático por GitHub Releases)*
+> **Última versión:** `v2.1.0` + `Recovery v2.2` *(Home minimalista personalizable + OTA automático por GitHub Releases + flasheo SD sin glitches)*
 
 ---
 
@@ -115,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\prepare_sdcard.ps1 -DriveLett
 ## Integración Rápida con Teléfono (Android / MacroDroid / Tasker)
 
 1. Conecta el ESP32-S3 al Wi-Fi y abre **YouTube Music** para escanear el código QR (`http://<IP>/ytm`).
-2. Vincula **`Nothing-Metro-S3`** *(en v2.1: `MetroSlashOS-S3`)* en los ajustes Bluetooth de tu teléfono para control multimedia directo.
+2. Vincula **`MetroSlashOS-S3`** en los ajustes Bluetooth de tu teléfono para control multimedia directo.
 3. Para automatizar notificaciones y canciones en vivo desde Android:
    - **Notificaciones:** `POST http://<IP>/api/notify` con parámetros `app`, `sender`, `msg` (o escribe `APP|REMITENTE|MENSAJE` en BLE GATT `0xFFF0 / 0xFFF1`).
    - **Metadatos de canción:** `POST http://<IP>/api/meta` con `title`, `artist`, `album` (o `META|TÍTULO|ARTISTA|ÁLBUM` en BLE GATT `0xFFF1`).

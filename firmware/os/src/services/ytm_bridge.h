@@ -92,8 +92,8 @@ inline void initBleHid() {
   });
 
   BLEHIDDevice hid(server);
-  hid.manufacturer("Nothing-Metro");
-  hid.pnp(0x02, 0x05AC, 0x820A, 0x0108);
+  hid.manufacturer("MetroSlashOS");
+  hid.pnp(0x02, 0x05AC, 0x820A, 0x0210);
   hid.hidInfo(0x00, 0x01);
   hid.reportMap(kMediaReportMap, sizeof(kMediaReportMap));
   hid.setBatteryLevel(100);
@@ -155,7 +155,7 @@ inline void initBleHid() {
   adv.start();
 
   g_hidReady = true;
-  Serial.println("[YTM-HID] BLE Consumer Control Media Remote advertising as 'Nothing-Metro-S3'");
+  Serial.println("[YTM-HID] BLE Consumer Control Media Remote advertising as 'MetroSlashOS-S3'");
 }
 
 inline void sendMediaKey(uint8_t bitMask, const char* cmdName) {
@@ -176,7 +176,7 @@ inline String getPairingUrl() {
   if (WiFi.status() == WL_CONNECTED) {
     return "http://" + WiFi.localIP().toString() + "/ytm";
   }
-  return "NOTHING-METRO-S3://PAIR-BLE";
+  return "METROSLASHOS-S3://PAIR-BLE";
 }
 
 inline String buildPhoneHtml() {
@@ -185,7 +185,7 @@ inline String buildPhoneHtml() {
   String html =
     "<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>Nothing-Metro · YTM Bridge</title>"
+    "<title>MetroSlashOS · Puente Móvil</title>"
     "<style>"
     "body{margin:0;background:#000;color:#f5f5f5;font-family:system-ui,sans-serif;padding:18px}"
     ".card{background:#121212;border:1px solid #2b2b2b;padding:16px;margin-bottom:14px}"
@@ -197,7 +197,7 @@ inline String buildPhoneHtml() {
     ".row{display:flex;gap:8px}.row button{flex:1}"
     ".muted{color:#9a9a9a;font-size:13px;line-height:1.45}"
     "</style></head><body>"
-    "<div class='card'><div class='tag'>NOTHING // METRO OS v2.0</div>"
+    "<div class='card'><div class='tag'>METROSLASHOS v2.1</div>"
     "<h1>PUENTE TELÉFONO · YTM · NOTIF</h1>"
     "<div class='muted'>ESP32 IP: <b>" + ip + "</b><br>"
     "Bluetooth HID: <b style='color:" + String(g_hidPhoneConnected ? "#2ed573" : "#ffa502") + "'>" + hidStatus + "</b></div>"
@@ -206,7 +206,7 @@ inline String buildPhoneHtml() {
     "<button class='btn btn2' onclick=\"fetch('/api/lock?mode=wake')\">DESPERTAR</button></div>"
     "</div>"
     "<div class='card'><div class='tag'>PASO 1 · CONTROL DIRECTO (SIN APPS)</div>"
-    "<p class='muted'>Abre <b>Ajustes &gt; Bluetooth</b> en tu teléfono y vincula <b>Nothing-Metro-S3</b>. "
+    "<p class='muted'>Abre <b>Ajustes &gt; Bluetooth</b> en tu teléfono y vincula <b>MetroSlashOS-S3</b>. "
     "Desde ese momento los botones Play/Pausa, Siguiente, Anterior y Volumen del ESP32 controlarán YouTube Music en tiempo real.</p></div>"
     "<div class='card'><div class='tag'>PASO 2 · SINCRONIZAR PISTA EN PANTALLA</div>"
     "<form action='/api/meta' method='POST'>"

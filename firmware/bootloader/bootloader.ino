@@ -201,12 +201,13 @@ static bool waitTap(int16_t& outX, int16_t& outY, uint32_t timeoutMs = 0) {
 static int g_logLine = 0;
 static void drawConsoleFrame(const char* headerRight) {
   fillRect(0, 0, BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, COL_BG);
-  drawText(40, 24, "NOTHING // METRO RECOVERY V2.1", 2, COL_MUTED, false);
+  drawText(40, 24, "METROSLASHOS // RECOVERY V2.2", 2, COL_MUTED, false);
   if (headerRight) drawText(540, 24, headerRight, 2, COL_ACCENT, false);
   fillRect(746, 26, 12, 12, COL_ACCENT);
 
-  drawText(40, 64, "NOTHING", 5, COL_TEXT, true);
-  drawText(276, 64, "RECOVERY", 5, COL_ACCENT, true);
+  drawText(40, 64, "METRO", 5, COL_TEXT, true);
+  drawText(214, 64, "SLASH", 5, COL_ACCENT, true);
+  drawText(394, 64, "REC", 5, COL_MUTED, true);
   fillRect(40, 118, 720, 1, COL_BORDER);
 
   fillRect(40, 136, 720, 224, COL_CARD);
@@ -304,15 +305,26 @@ static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
 
   uint32_t fingerprint = computeFileFingerprint(f, fileSize);
   char msg[64];
-  snprintf(msg, sizeof(msg), "FLASHEANDO %u KB DESDE MICROSD...", (unsigned)(fileSize / 1024));
+  snprintf(msg, sizeof(msg), "IMAGEN VALIDA: %u KB (VERIFICANDO...)", (unsigned)(fileSize / 1024));
   bootLog("SD", msg, COL_WARN);
-  drawProgressBar(2, "BORRANDO PARTICION OTA_0...");
+  bootLog("LCD", "APAGANDO PANTALLA ~15S PARA ESCRITURA SIN GLITCH", COL_CYAN);
+  bootLog("SYS", "NO APAGAR - SE REINICIARA AL TERMINAR", COL_OK);
+  drawProgressBar(15, "ESCRIBIENDO OTA_0 EN FLASH...");
+  Serial.printf("[SD-FLASH] Shutting down RGB DMA cleanly before flashing %u bytes...\n", (unsigned)fileSize);
+  Serial.flush();
+  delay(1300);
+
+  // CRITICAL ESP32-S3 FIX: SPI1 Flash erase/write stalls PSRAM for 40-300ms per block!
+  // Stopping RGB DMA & backlight BEFORE esp_ota_begin() eliminates 100% of screen glitches!
+  BoardHAL::cleanShutdownDisplay();
 
   esp_ota_handle_t handle = 0;
   esp_err_t err = esp_ota_begin(ota0, fileSize, &handle);
   if (err != ESP_OK) {
-    bootLog("ERR", "FALLO ESP_OTA_BEGIN", COL_ACCENT);
     f.close();
+    BoardHAL::initRGBDisplay(1, 12000000);
+    drawConsoleFrame("ERROR");
+    bootLog("ERR", "FALLO ESP_OTA_BEGIN", COL_ACCENT);
     return false;
   }
 
@@ -329,28 +341,33 @@ static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
     if (err != ESP_OK) {
       esp_ota_abort(handle);
       f.close();
+      BoardHAL::initRGBDisplay(1, 12000000);
+      drawConsoleFrame("ERROR");
       bootLog("ERR", "ERROR DE ESCRITURA EN FLASH", COL_ACCENT);
       return false;
     }
 
     written += n;
     int pct = (int)((written * 100ULL) / fileSize);
-    if (pct != lastPct && (pct % 2 == 0 || pct == 100)) {
+    if (pct != lastPct && (pct % 10 == 0 || pct == 100)) {
       lastPct = pct;
-      snprintf(msg, sizeof(msg), "ESCRIBIENDO OTA_0 (%u / %u KB)", (unsigned)(written / 1024), (unsigned)(fileSize / 1024));
-      drawProgressBar(pct, msg);
+      Serial.printf("[SD-FLASH] %d%% (%u / %u KB)\n", pct, (unsigned)(written / 1024), (unsigned)(fileSize / 1024));
     }
   }
   f.close();
 
   if (written != fileSize) {
     esp_ota_abort(handle);
+    BoardHAL::initRGBDisplay(1, 12000000);
+    drawConsoleFrame("ERROR");
     bootLog("ERR", "LECTURA INCOMPLETA DESDE MICROSD", COL_ACCENT);
     return false;
   }
 
   err = esp_ota_end(handle);
   if (err != ESP_OK) {
+    BoardHAL::initRGBDisplay(1, 12000000);
+    drawConsoleFrame("ERROR");
     bootLog("ERR", "VERIFICACION OTA FALLIDA", COL_ACCENT);
     return false;
   }
@@ -361,9 +378,12 @@ static bool flashFromSDToOta0(const char* path, const esp_partition_t* ota0) {
   prefs.putUInt("sd_sz", (uint32_t)fileSize);
   prefs.end();
 
-  drawProgressBar(100, "OS INSTALADO Y VERIFICADO CON EXITO");
-  bootLog("OK", "OS LISTO EN OTA_0", COL_OK);
-  delay(600);
+  // Boot directly into freshly flashed MetroSlashOS (display stays clean black until OS starts!)
+  Serial.println("[SD-FLASH] 100% Verified! Booting MetroSlashOS (ota_0)...");
+  Serial.flush();
+  esp_ota_set_boot_partition(ota0);
+  delay(150);
+  esp_restart();
   return true;
 }
 
@@ -508,7 +528,7 @@ static void runTouchDigitizerTest() {
 static void runSystemDiagnostics() {
   while (true) {
     fillRect(0, 0, 800, 480, COL_BG);
-    drawText(24, 18, "DIAGNOSTICO DE HARDWARE // RECOVERY V2.1", 2, COL_TEXT, false);
+    drawText(24, 18, "DIAGNOSTICO DE HARDWARE // RECOVERY V2.2", 2, COL_TEXT, false);
     fillRect(764, 20, 12, 12, COL_ACCENT);
     fillRect(24, 44, 752, 1, COL_BORDER);
 
@@ -540,7 +560,8 @@ static void runSystemDiagnostics() {
 
     // 3. Re-probe MicroSD
     bool sdOk = BoardHAL::initSDCard();
-    bool sdHasBin = sdOk && (SD.exists("/os/nothing_metro.bin") || SD.exists("/nothing_metro.bin"));
+    bool sdHasBin = sdOk && (SD.exists("/os/metroslash_os.bin") || SD.exists("/os/nothing_metro.bin") ||
+                             SD.exists("/metroslash_os.bin") || SD.exists("/nothing_metro.bin"));
 
     // 4. Inspect Chip & Partitions
     esp_chip_info_t ci;
@@ -645,11 +666,13 @@ static void runManualSDFlash() {
   bootLog("OK", sdMsg, COL_OK);
 
   const char* sdBinPath = nullptr;
-  if (SD.exists("/os/nothing_metro.bin")) sdBinPath = "/os/nothing_metro.bin";
-  else if (SD.exists("/nothing_metro.bin")) sdBinPath = "/nothing_metro.bin";
+  if (SD.exists("/os/metroslash_os.bin"))      sdBinPath = "/os/metroslash_os.bin";
+  else if (SD.exists("/os/nothing_metro.bin")) sdBinPath = "/os/nothing_metro.bin";
+  else if (SD.exists("/metroslash_os.bin"))    sdBinPath = "/metroslash_os.bin";
+  else if (SD.exists("/nothing_metro.bin"))    sdBinPath = "/nothing_metro.bin";
 
   if (!sdBinPath) {
-    bootLog("ERR", "FALTA /OS/NOTHING_METRO.BIN EN LA SD", COL_ACCENT);
+    bootLog("ERR", "FALTA /OS/METROSLASH_OS.BIN EN LA SD", COL_ACCENT);
     drawProgressBar(0, "COPIA EL BINARIO Y REINTENTA - TOCA");
     int16_t tx, ty;
     waitTap(tx, ty);
@@ -659,7 +682,7 @@ static void runManualSDFlash() {
   const esp_partition_t* ota0 = esp_partition_find_first(
       ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
   if (flashFromSDToOta0(sdBinPath, ota0)) {
-    bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
+    bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
   } else {
     drawProgressBar(0, "ERROR AL FLASHEAR - TOCA PARA VOLVER");
     int16_t tx, ty;
@@ -697,8 +720,8 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
   fillRect(0, 0, 800, 480, COL_BG);
 
   // Header strip
-  drawText(24, 16, "NOTHING // METRO", 3, COL_TEXT, true);
-  drawText(336, 16, "RECOVERY V2.1", 3, COL_ACCENT, true);
+  drawText(24, 16, "METROSLASHOS", 3, COL_TEXT, true);
+  drawText(278, 16, "RECOVERY V2.2", 3, COL_ACCENT, true);
   fillRect(764, 22, 12, 12, COL_ACCENT);
 
   char sub[96];
@@ -721,11 +744,11 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
   RectBtn tPowerOff = {408, 378, 368, 84};
 
   tBootOta0.draw("ARRANQUE PRINCIPAL", "INICIAR OS",
-                 hasValidApp(ota0) ? "ARRANCAR NOTHING-METRO (OTA_0)" : "OTA_0 SIN FIRMWARE",
+                 hasValidApp(ota0) ? "ARRANCAR METROSLASHOS (OTA_0)" : "OTA_0 SIN FIRMWARE",
                  COL_ACCENT, COL_ACCENT, COL_TEXT, COL_TEXT, COL_TEXT);
 
   tFlashSD.draw("ACTUALIZACION MICROSD", "FLASHEAR DESDE SD",
-                "INSTALAR /OS/NOTHING_METRO.BIN",
+                "INSTALAR /OS/METROSLASH_OS.BIN",
                 COL_CARD, COL_BORDER, COL_WARN, COL_TEXT, COL_MUTED);
 
   tDiag.draw("AUTO-TEST COMPLETO", "DIAGNOSTICOS",
@@ -774,7 +797,7 @@ static void runRecoveryLoop() {
     if (!waitTap(tx, ty)) continue;
 
     if (tBootOta0.hit(tx, ty)) {
-      bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
+      bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
     } else if (tFlashSD.hit(tx, ty)) {
       runManualSDFlash();
     } else if (tDiag.hit(tx, ty)) {
@@ -804,7 +827,7 @@ static void runRecoveryLoop() {
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== NOTHING // METRO RECOVERY v2.1 ===");
+  Serial.println("\n=== METROSLASHOS RECOVERY v2.2 ===");
 
   BoardHAL::initExpanderAndTouch();
   BoardHAL::initRGBDisplay(1, 12000000); // Rock-solid 12MHz PCLK for Recovery
@@ -842,8 +865,10 @@ void setup() {
     bootLog("OK", sdMsg, COL_OK);
 
     const char* sdBinPath = nullptr;
-    if (SD.exists("/os/nothing_metro.bin")) sdBinPath = "/os/nothing_metro.bin";
-    else if (SD.exists("/nothing_metro.bin")) sdBinPath = "/nothing_metro.bin";
+    if (SD.exists("/os/metroslash_os.bin"))      sdBinPath = "/os/metroslash_os.bin";
+    else if (SD.exists("/os/nothing_metro.bin")) sdBinPath = "/os/nothing_metro.bin";
+    else if (SD.exists("/metroslash_os.bin"))    sdBinPath = "/metroslash_os.bin";
+    else if (SD.exists("/nothing_metro.bin"))    sdBinPath = "/nothing_metro.bin";
 
     if (sdBinPath) {
       File f = SD.open(sdBinPath, FILE_READ);
@@ -854,7 +879,7 @@ void setup() {
       if (!hasValidApp(ota0) || fp != savedFp) {
         bootLog("SD", "NUEVA IMAGEN OS DETECTADA EN MICROSD", COL_WARN);
         if (flashFromSDToOta0(sdBinPath, ota0)) {
-          bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
+          bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
         }
       }
     }
@@ -862,8 +887,8 @@ void setup() {
     bootLog("SYS", "SIN MICROSD - USANDO FLASH INTERNA", COL_MUTED);
   }
 
-  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.0!
-  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.0", COL_CYAN);
+  // Brief 2-second window: tap anywhere on screen to open full Recovery v2.2!
+  bootLog("REC", "TOCA LA PANTALLA PARA ABRIR RECOVERY V2.2", COL_CYAN);
   int16_t tx = 0, ty = 0;
   for (int i = 0; i < 40; i++) {
     int pct = 20 + (i * 2);
@@ -877,7 +902,7 @@ void setup() {
   }
 
   if (hasValidApp(ota0)) {
-    bootIntoPartition(ota0, "NOTHING-METRO OS (OTA_0)");
+    bootIntoPartition(ota0, "METROSLASHOS (OTA_0)");
   }
 
   // No valid OS in OTA_0 -> fall into interactive Recovery Menu!

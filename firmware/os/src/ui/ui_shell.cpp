@@ -460,7 +460,7 @@ static void buildActionDrawerWidgets() {
   lv_obj_set_style_text_color(hdr, UIKit::C(th.accent), 0);
 
   char statBuf[120];
-  snprintf(statBuf, sizeof(statBuf), "v2.0.1 · %lu FPS · IP %s · SD %s",
+  snprintf(statBuf, sizeof(statBuf), "MetroSlashOS v2.1 · %lu FPS · IP %s · SD %s",
            (unsigned long)g_osCurrentFps,
            WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "OFF",
            BoardHAL::g_state.sd_ok ? "OK" : "--");
@@ -509,7 +509,7 @@ static void buildActionDrawerWidgets() {
     });
   makeQuickTile(3, "Bloquear",  "REPOSO", false, [](lv_event_t*) { lockScreen(true); });
   makeQuickTile(4, "Reiniciar", "LIMPIO", false, [](lv_event_t*) { UIKit::systemReboot(); });
-  makeQuickTile(5, "Recovery",  "V2.1",   false, [](lv_event_t*) { UIKit::rebootToRecovery(); });
+  makeQuickTile(5, "Recovery",  "V2.2",   false, [](lv_event_t*) { UIKit::rebootToRecovery(); });
 
   // ---- PHONE NOTIFICATION CENTER FEED ----
   lv_obj_t* nHdr = lv_label_create(s_actionDrawer);
@@ -661,7 +661,7 @@ static void buildStatusBar() {
   UIKit::styleFlatBox(dot, th.accent, th.accent, LV_RADIUS_CIRCLE);
 
   lv_obj_t* brand = lv_label_create(homeArea);
-  lv_label_set_text(brand, "NOTHING // METRO");
+  lv_label_set_text(brand, "METROSLASHOS");
   lv_obj_set_style_text_font(brand, &font_sm_12, 0);
   lv_obj_set_style_text_color(brand, UIKit::C(th.text), 0);
   lv_obj_align(brand, LV_ALIGN_LEFT_MID, 18, 0);
@@ -742,7 +742,7 @@ static void buildLockScreen() {
   UIKit::styleFlatBox(dot, th.accent, th.accent, LV_RADIUS_CIRCLE);
 
   lv_obj_t* brand = lv_label_create(s_lockOverlay);
-  lv_label_set_text(brand, "NOTHING // METRO OS v2.0.1  ·  BLOQUEADO");
+  lv_label_set_text(brand, "METROSLASHOS v2.1  ·  BLOQUEADO");
   lv_obj_set_style_text_font(brand, &font_sm_12, 0);
   lv_obj_set_style_text_color(brand, UIKit::C(th.muted), 0);
   lv_obj_align(brand, LV_ALIGN_TOP_LEFT, 18, 2);
@@ -900,26 +900,26 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "NOTHING // METRO OS v2.0.1  ·  STABLE · LOCK · OTA · C COMPOSITOR");
+  lv_label_set_text(topTag, "METROSLASHOS v2.1  ·  MINIMAL HOME · GITHUB OTA · VSYNC C");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
 
   lv_obj_t* hero1 = lv_label_create(s_bootOverlay);
-  lv_label_set_text(hero1, "NOTHING");
+  lv_label_set_text(hero1, "METRO");
   lv_obj_set_style_text_font(hero1, &font_doto_48, 0);
   lv_obj_set_style_text_color(hero1, UIKit::C(0xFFFFFF), 0);
-  lv_obj_align(hero1, LV_ALIGN_CENTER, -120, -48);
+  lv_obj_align(hero1, LV_ALIGN_CENTER, -110, -48);
 
   lv_obj_t* hero2 = lv_label_create(s_bootOverlay);
-  lv_label_set_text(hero2, "METRO");
+  lv_label_set_text(hero2, "SLASH");
   lv_obj_set_style_text_font(hero2, &font_doto_48, 0);
   lv_obj_set_style_text_color(hero2, UIKit::C(th.accent), 0);
-  lv_obj_align(hero2, LV_ALIGN_CENTER, 132, -48);
+  lv_obj_align(hero2, LV_ALIGN_CENTER, 108, -48);
 
   lv_obj_t* dot = lv_obj_create(s_bootOverlay);
   lv_obj_set_size(dot, 12, 12);
-  lv_obj_align(dot, LV_ALIGN_CENTER, 16, -48);
+  lv_obj_align(dot, LV_ALIGN_CENTER, 0, -48);
   UIKit::styleFlatBox(dot, th.accent, th.accent, LV_RADIUS_CIRCLE);
 
   s_bootBar = lv_bar_create(s_bootOverlay);
@@ -933,7 +933,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO NOTHING-METRO v2.0...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO METROSLASHOS v2.1...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, UIKit::C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -1076,7 +1076,7 @@ void tick() {
         else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 + NVS WEAR-GUARD" : "STORAGE // CMD0 HOT-PLUG + NVS WEAR-GUARD");
         else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "PWR // LOCK SCREEN · DOBLE TOQUE GT911 · OTA");
         else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "BRIDGE // BLE HID · GATT 0xFFF0 · QR YTM");
-        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO NOTHING-METRO OS v2.0");
+        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.1");
       }
       if (s_bootProgress >= 100) {
         s_bootFinished = true;

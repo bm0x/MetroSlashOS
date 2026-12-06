@@ -20,6 +20,11 @@ struct OSConfig {
   uint16_t autoLockSec = 60; // 0=OFF, 30, 60, 300
   bool doubleTapWake = true;
 
+  // Minimalist Home Launcher Customization (v2.1)
+  bool homeShowMedia  = true;
+  bool homeShowNotifs = true;
+  bool homeShowGlance = true;
+
   // Time
   int8_t tzOffsetHours = -3;
   bool format24h = true;
@@ -49,6 +54,9 @@ struct OSConfig {
     ownerName         = p.getString("owner", "RAFAEL");
     autoLockSec       = p.getUShort("alock", 60);
     doubleTapWake     = p.getBool("dtwake", true);
+    homeShowMedia     = p.getBool("h_med", true);
+    homeShowNotifs    = p.getBool("h_ntf", true);
+    homeShowGlance    = p.getBool("h_gln", true);
     tzOffsetHours     = p.getChar("tz", -3);
     format24h         = p.getBool("f24h", true);
     ytmCompanionUrl   = p.getString("ytm_url", "http://192.168.1.100:8090");
@@ -92,6 +100,9 @@ struct OSConfig {
     putStrDiff("owner", ownerName);
     putUShortDiff("alock", autoLockSec);
     putBoolDiff("dtwake", doubleTapWake);
+    putBoolDiff("h_med", homeShowMedia);
+    putBoolDiff("h_ntf", homeShowNotifs);
+    putBoolDiff("h_gln", homeShowGlance);
     putCharDiff("tz", tzOffsetHours);
     putBoolDiff("f24h", format24h);
     putStrDiff("ytm_url", ytmCompanionUrl);

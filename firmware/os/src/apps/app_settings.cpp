@@ -374,19 +374,54 @@ class SettingsApp : public IApp {
 
     } else if (m_tab == UIShell::SettingsTab::THEMES) {
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "TEMAS Y FESTIVIDADES");
+      lv_label_set_text(h, "INICIO Y TEMAS");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
+      // Home Launcher Widget Customization Bar (v2.1)
+      lv_obj_t* wRow = lv_obj_create(pane);
+      lv_obj_set_size(wRow, 544, 40);
+      lv_obj_set_style_bg_opa(wRow, LV_OPA_TRANSP, 0);
+      lv_obj_set_style_border_width(wRow, 0, 0);
+      lv_obj_set_style_pad_all(wRow, 0, 0);
+      lv_obj_set_flex_flow(wRow, LV_FLEX_FLOW_ROW);
+      lv_obj_set_style_pad_column(wRow, 8, 0);
+      lv_obj_remove_flag(wRow, LV_OBJ_FLAG_SCROLLABLE);
+
+      auto makeHomeTog = [&](int w, const char* txt, bool on, lv_event_cb_t cb) {
+        lv_obj_t* b = lv_btn_create(wRow);
+        lv_obj_set_size(b, w, 36);
+        UIKit::styleFlatBox(b, on ? th.accent : th.surface2, on ? th.accent : th.border, 2);
+        lv_obj_t* l = lv_label_create(b);
+        lv_label_set_text(l, txt);
+        lv_obj_set_style_text_font(l, &font_sm_12, 0);
+        lv_obj_set_style_text_color(l, UIKit::C(on ? 0xFFFFFF : th.text), 0);
+        lv_obj_center(l);
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+      };
+
+      makeHomeTog(174, g_cfg.homeShowMedia  ? "MÚSICA HOME: ON" : "MÚSICA HOME: OFF", g_cfg.homeShowMedia, [](lv_event_t*) {
+        g_cfg.homeShowMedia = !g_cfg.homeShowMedia; g_cfg.save();
+        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::THEMES);
+      });
+      makeHomeTog(174, g_cfg.homeShowNotifs ? "NOTIF HOME: ON"  : "NOTIF HOME: OFF",  g_cfg.homeShowNotifs, [](lv_event_t*) {
+        g_cfg.homeShowNotifs = !g_cfg.homeShowNotifs; g_cfg.save();
+        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::THEMES);
+      });
+      makeHomeTog(174, g_cfg.homeShowGlance ? "AGENDA HOME: ON" : "AGENDA HOME: OFF", g_cfg.homeShowGlance, [](lv_event_t*) {
+        g_cfg.homeShowGlance = !g_cfg.homeShowGlance; g_cfg.save();
+        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::THEMES);
+      });
+
       lv_obj_t* autoRow = lv_obj_create(pane);
-      lv_obj_set_size(autoRow, 544, 42);
+      lv_obj_set_size(autoRow, 544, 38);
       UIKit::styleFlatBox(autoRow, th.surface, th.border, 2);
       lv_obj_set_style_pad_hor(autoRow, 12, 0);
       lv_obj_remove_flag(autoRow, LV_OBJ_FLAG_SCROLLABLE);
 
       lv_obj_t* al = lv_label_create(autoRow);
-      lv_label_set_text(al, "Activar tema automáticamente por fecha (NTP)");
-      lv_obj_set_style_text_font(al, &font_sg_16, 0);
+      lv_label_set_text(al, "Tema automático por fecha (NTP)");
+      lv_obj_set_style_text_font(al, &font_sm_14, 0);
       lv_obj_set_style_text_color(al, UIKit::C(th.text), 0);
       lv_obj_align(al, LV_ALIGN_LEFT_MID, 0, 0);
 
@@ -400,20 +435,20 @@ class SettingsApp : public IApp {
       }, LV_EVENT_VALUE_CHANGED, nullptr);
 
       lv_obj_t* grid = lv_obj_create(pane);
-      lv_obj_set_size(grid, 550, 270);
+      lv_obj_set_size(grid, 550, 240);
       lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
       lv_obj_set_style_border_width(grid, 0, 0);
       lv_obj_set_style_pad_all(grid, 0, 0);
       lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
       lv_obj_set_style_pad_column(grid, 10, 0);
-      lv_obj_set_style_pad_row(grid, 10, 0);
+      lv_obj_set_style_pad_row(grid, 8, 0);
       lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
 
       for (uint8_t i = 0; i < THEME_COUNT; i++) {
         const auto& p = ThemeEngine::get(i);
         bool sel = (i == ThemeEngine::g_activeId);
         lv_obj_t* card = lv_btn_create(grid);
-        lv_obj_set_size(card, 266, 80);
+        lv_obj_set_size(card, 266, 70);
         UIKit::styleFlatBox(card, p.surface, sel ? p.accent : p.border, 2);
         lv_obj_set_style_border_width(card, sel ? 2 : 1, 0);
         lv_obj_set_style_pad_all(card, 10, 0);
@@ -592,17 +627,17 @@ class SettingsApp : public IApp {
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "SISTEMA v2.0");
+      lv_label_set_text(h, "METROSLASHOS v2.1");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
       const esp_partition_t* running = esp_ota_get_running_partition();
       char info[420];
       snprintf(info, sizeof(info),
-        "OS    : NOTHING // METRO OS v2.0.1 (%lu FPS · DUAL-FB VSYNC)\n"
+        "OS    : METROSLASHOS v2.1.0 (%lu FPS · DUAL-FB VSYNC)\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB)\n"
-        "RED   : IP %s · MAC %s",
+        "REPO  : github.com/bm0x/MetroSlashOS · IP %s",
         (unsigned long)g_osCurrentFps,
         (unsigned long)ESP.getCpuFreqMHz(),
         (unsigned)(ESP.getFreePsram() / 1024),
@@ -612,8 +647,7 @@ class SettingsApp : public IApp {
         running ? running->label : "ota_0",
         BoardHAL::g_state.sd_ok ? "OK" : "NO",
         (unsigned long long)BoardHAL::g_state.sd_total_mb,
-        WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0",
-        WiFi.macAddress().c_str());
+        WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0");
 
       lv_obj_t* box = lv_obj_create(pane);
       lv_obj_set_size(box, 544, 114);
@@ -670,34 +704,22 @@ class SettingsApp : public IApp {
         UIShell::lockScreen(true);
       });
 
-      // Dual-OTA Wi-Fi Remote Updater
+      // Zero-URL Automatic GitHub Releases Dual-OTA (bm0x/MetroSlashOS)
       lv_obj_t* otaRow = lv_obj_create(pane);
       lv_obj_set_size(otaRow, 544, 42);
       lv_obj_set_style_bg_opa(otaRow, LV_OPA_TRANSP, 0);
       lv_obj_set_style_border_width(otaRow, 0, 0);
       lv_obj_set_style_pad_all(otaRow, 0, 0);
       lv_obj_set_flex_flow(otaRow, LV_FLEX_FLOW_ROW);
-      lv_obj_set_style_pad_column(otaRow, 8, 0);
+      lv_obj_set_style_pad_column(otaRow, 10, 0);
       lv_obj_remove_flag(otaRow, LV_OBJ_FLAG_SCROLLABLE);
 
-      lv_obj_t* taOta = lv_textarea_create(otaRow);
-      lv_obj_set_size(taOta, 376, 38);
-      lv_textarea_set_one_line(taOta, true);
-      lv_textarea_set_placeholder_text(taOta, "URL OTA (.bin) http://... o https://...");
-      lv_textarea_set_text(taOta, g_cfg.otaUrl.c_str());
-      UIKit::styleFlatBox(taOta, th.surface, th.border, 2);
-      lv_obj_set_style_text_color(taOta, UIKit::C(th.text), 0);
-      lv_obj_set_style_text_font(taOta, &font_sm_12, 0);
-      lv_obj_add_event_cb(taOta, [](lv_event_t* e) {
-        UIKit::attachKeyboard((lv_obj_t*)lv_event_get_target(e), [](lv_obj_t* input) {
-          if (!input) return;
-          g_cfg.otaUrl = lv_textarea_get_text(input);
-          g_cfg.save();
-        });
-      }, LV_EVENT_FOCUSED, nullptr);
+      makeSmallBtn(otaRow, 266, "BUSCAR ACTUALIZACIÓN (GITHUB)", false, [](lv_event_t*) {
+        OtaUpdater::checkForUpdate();
+      });
 
-      makeSmallBtn(otaRow, 158, "ACTUALIZAR OTA", true, [](lv_event_t*) {
-        OtaUpdater::start(g_cfg.otaUrl);
+      makeSmallBtn(otaRow, 266, "DESCARGAR E INSTALAR OTA", true, [](lv_event_t*) {
+        OtaUpdater::installLatest();
       });
 
       m_otaStatusLbl = lv_label_create(pane);

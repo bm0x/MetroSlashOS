@@ -85,11 +85,11 @@ static void syncYtmWidgets() {
     if (YtmBridge::g_hidPhoneConnected) {
       st = "BLE HID CONECTADO · CONTROL DIRECTO EN TELÉFONO";
     } else if (YtmBridge::g_phoneWebPaired) {
-      st = "QR EMPAREJADO · VINCULA 'Nothing-Metro-S3' EN BT PARA CONTROL";
+      st = "QR EMPAREJADO · VINCULA 'MetroSlashOS-S3' EN BT PARA CONTROL";
     } else if (WiFi.status() == WL_CONNECTED) {
-      st = "ESCANEA EL QR O VINCULA BT 'Nothing-Metro-S3'";
+      st = "ESCANEA EL QR O VINCULA BT 'MetroSlashOS-S3'";
     } else {
-      st = "VINCULA BT 'Nothing-Metro-S3' EN TU TELÉFONO (O CONECTA WI-FI)";
+      st = "VINCULA BT 'MetroSlashOS-S3' EN TU TELÉFONO (O CONECTA WI-FI)";
     }
     lv_label_set_text(s_ytmStatusLbl, st.c_str());
   }
@@ -243,7 +243,7 @@ public:
     lv_obj_t* gl = lv_label_create(guide);
     lv_label_set_text(gl,
       "COMO CONTROLAR YOUTUBE MUSIC EN TU TELÉFONO:\n"
-      "1) En tu teléfono abre Bluetooth y vincula 'Nothing-Metro-S3' (control directo de Play, Pausa, Siguiente y Volumen).\n"
+      "1) En tu teléfono abre Bluetooth y vincula 'MetroSlashOS-S3' (control directo de Play, Pausa, Siguiente y Volumen).\n"
       "2) Escanea el código QR para abrir el Puente Web en tu teléfono, lanzar YouTube Music y enviar título/artista.");
     lv_obj_set_width(gl, 734);
     lv_obj_set_style_text_font(gl, &font_sm_12, 0);

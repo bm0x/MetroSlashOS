@@ -66,7 +66,7 @@ inline uint32_t g_lastBleUiPushMs = 0;
 // Web Browser state
 inline bool g_webLoading = false;
 inline String g_webUrl = "http://example.com";
-inline String g_webTitle = "Navegador Nothing-Metro";
+inline String g_webTitle = "Navegador MetroSlashOS";
 inline String g_webBody = "Conéctate a una red Wi-Fi en Ajustes y escribe una URL o elige un marcador para navegar en tiempo real.";
 inline bool g_webDirty = false;
 
@@ -184,7 +184,7 @@ inline void init() {
   }
 
   if (g_cfg.bleEnabled) {
-    BLE.begin("Nothing-Metro-S3");
+    BLE.begin("MetroSlashOS-S3");
     g_bleInitialized = true;
   }
 }
@@ -333,7 +333,7 @@ inline void stopBleScan() {
 inline void startBleScan(bool clearExisting = false) {
   if (!g_cfg.bleEnabled || g_bleConnecting) return;
   if (!g_bleInitialized) {
-    BLE.begin("Nothing-Metro-S3");
+    BLE.begin("MetroSlashOS-S3");
     g_bleInitialized = true;
   }
 
@@ -468,7 +468,7 @@ inline void setBleEnabled(bool en) {
   g_cfg.bleEnabled = en;
   g_cfg.save();
   if (en && !g_bleInitialized) {
-    BLE.begin("Nothing-Metro-S3");
+    BLE.begin("MetroSlashOS-S3");
     g_bleInitialized = true;
     startBleScan(true);
   } else if (!en && g_bleInitialized && !g_bleConnecting) {
@@ -567,7 +567,7 @@ inline void webFetchTask(void* param) {
     HTTPClient http;
     http.setTimeout(8000);
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.setUserAgent("NothingMetroOS/1.0 (ESP32-S3)");
+    http.setUserAgent("MetroSlashOS/2.1 (ESP32-S3)");
 
     bool began = false;
     WiFiClientSecure secClient;
