@@ -79,7 +79,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("    METROSLASHOS v2.1.0 (MINIMAL · OTA)     ");
+  Serial.println("  METROSLASHOS v2.1.1 (ESP-IDF HTTPS OTA)   ");
   Serial.println("=============================================");
 
   // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 16MHz + MicroSD)
