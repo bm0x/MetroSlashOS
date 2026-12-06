@@ -4,6 +4,7 @@
 #include "../core/os_config.h"
 #include "../core/theme_engine.h"
 #include "../services/net_services.h"
+#include "../services/ota_updater.h"
 #include <Waveshare7HAL.h>
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
@@ -106,6 +107,7 @@ class SettingsApp : public IApp {
   lv_obj_t* m_wifiStatusLbl = nullptr;
   lv_obj_t* m_bleListBox = nullptr;
   lv_obj_t* m_bleStatusLbl = nullptr;
+  lv_obj_t* m_otaStatusLbl = nullptr;
   uint32_t  m_deferredScanAt = 0;
   bool      m_needWifiAutoScan = false;
   bool      m_needBleAutoScan = false;
@@ -248,7 +250,7 @@ class SettingsApp : public IApp {
 
   void buildPane(lv_obj_t* pane) {
     const auto& th = ThemeEngine::current();
-    m_wifiListBox = m_wifiStatusLbl = m_bleListBox = m_bleStatusLbl = nullptr;
+    m_wifiListBox = m_wifiStatusLbl = m_bleListBox = m_bleStatusLbl = m_otaStatusLbl = nullptr;
 
     if (m_tab == UIShell::SettingsTab::WIFI) {
       lv_obj_t* h = lv_label_create(pane);
@@ -587,54 +589,125 @@ class SettingsApp : public IApp {
 
     } else {
       // =====================================================================
-      // SISTEMA — Diagnóstico, Hot-Plug MicroSD y Menú de Energía/Recovery
+      // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "SISTEMA");
+      lv_label_set_text(h, "SISTEMA v2.0");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
       const esp_partition_t* running = esp_ota_get_running_partition();
-      char info[480];
+      char info[420];
       snprintf(info, sizeof(info),
-        "OS       : NOTHING // METRO OS v1.8 (VSYNC DUAL-FB · %lu FPS)\n"
-        "HARDWARE : WAVESHARE ESP32-S3-TOUCH-LCD-7 (800x480 @ 16MHz)\n"
-        "CPU      : XTENSA LX7 DUAL-CORE @ %lu MHZ (-O2 + SRAM)\n"
-        "MEMORIA  : PSRAM %u / %u KB  ·  HEAP %u KB\n"
-        "FLASH    : %u MB (ACTIVA: %s · DUAL OTA A/B)\n"
-        "MICROSD  : %s (%llu MB · HOT-PLUG ACTIVO)\n"
-        "RED      : IP %s  ·  MAC %s",
+        "OS    : NOTHING // METRO OS v2.0 (%lu FPS · DUAL-FB VSYNC)\n"
+        "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
+        "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB)\n"
+        "RED   : IP %s · MAC %s",
         (unsigned long)g_osCurrentFps,
         (unsigned long)ESP.getCpuFreqMHz(),
         (unsigned)(ESP.getFreePsram() / 1024),
         (unsigned)(ESP.getPsramSize() / 1024),
-        (unsigned)(ESP.getFreeHeap() / 1024),
+        (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
         (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
         running ? running->label : "ota_0",
-        BoardHAL::g_state.sd_ok ? "MONTADA OK" : "NO DETECTADA",
+        BoardHAL::g_state.sd_ok ? "OK" : "NO",
         (unsigned long long)BoardHAL::g_state.sd_total_mb,
         WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0",
         WiFi.macAddress().c_str());
 
       lv_obj_t* box = lv_obj_create(pane);
-      lv_obj_set_size(box, 544, 198);
+      lv_obj_set_size(box, 544, 114);
       UIKit::styleFlatBox(box, th.surface, th.border, 2);
-      lv_obj_set_style_pad_all(box, 14, 0);
+      lv_obj_set_style_pad_all(box, 10, 0);
       lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
 
       lv_obj_t* li = lv_label_create(box);
       lv_label_set_text(li, info);
-      lv_obj_set_style_text_font(li, &font_sm_14, 0);
+      lv_obj_set_style_text_font(li, &font_sm_12, 0);
       lv_obj_set_style_text_color(li, UIKit::C(th.text), 0);
 
-      // Unified Power & Recovery Section
-      lv_obj_t* pwrHdr = lv_label_create(pane);
-      lv_label_set_text(pwrHdr, "ENERGÍA Y RECUPERACIÓN");
-      lv_obj_set_style_text_font(pwrHdr, &font_sm_12, 0);
-      lv_obj_set_style_text_color(pwrHdr, UIKit::C(th.muted), 0);
+      // Lock Screen & Double-Tap Wake Controls
+      lv_obj_t* lockRow = lv_obj_create(pane);
+      lv_obj_set_size(lockRow, 544, 42);
+      lv_obj_set_style_bg_opa(lockRow, LV_OPA_TRANSP, 0);
+      lv_obj_set_style_border_width(lockRow, 0, 0);
+      lv_obj_set_style_pad_all(lockRow, 0, 0);
+      lv_obj_set_flex_flow(lockRow, LV_FLEX_FLOW_ROW);
+      lv_obj_set_style_pad_column(lockRow, 8, 0);
+      lv_obj_remove_flag(lockRow, LV_OBJ_FLAG_SCROLLABLE);
 
+      auto makeSmallBtn = [&](lv_obj_t* parentRow, int w, const char* txt, bool acc, lv_event_cb_t cb) {
+        lv_obj_t* b = lv_btn_create(parentRow);
+        lv_obj_set_size(b, w, 38);
+        UIKit::styleFlatBox(b, acc ? th.accent : th.surface2, acc ? th.accent : th.border, 2);
+        lv_obj_t* l = lv_label_create(b);
+        lv_label_set_text(l, txt);
+        lv_obj_set_style_text_font(l, &font_sm_12, 0);
+        lv_obj_set_style_text_color(l, UIKit::C(acc ? 0xFFFFFF : th.text), 0);
+        lv_obj_center(l);
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+      };
+
+      char alTxt[32];
+      if (g_cfg.autoLockSec == 0) snprintf(alTxt, sizeof(alTxt), "AUTO-BLOQ: OFF");
+      else snprintf(alTxt, sizeof(alTxt), "AUTO-BLOQ: %us", (unsigned)g_cfg.autoLockSec);
+      makeSmallBtn(lockRow, 174, alTxt, false, [](lv_event_t*) {
+        if (g_cfg.autoLockSec == 0) g_cfg.autoLockSec = 30;
+        else if (g_cfg.autoLockSec == 30) g_cfg.autoLockSec = 60;
+        else if (g_cfg.autoLockSec == 60) g_cfg.autoLockSec = 300;
+        else g_cfg.autoLockSec = 0;
+        g_cfg.save();
+        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::SYSTEM_SD);
+      });
+
+      makeSmallBtn(lockRow, 198, g_cfg.doubleTapWake ? "DOBLE TOQUE: ON" : "DOBLE TOQUE: OFF", g_cfg.doubleTapWake, [](lv_event_t*) {
+        g_cfg.doubleTapWake = !g_cfg.doubleTapWake;
+        g_cfg.save();
+        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::SYSTEM_SD);
+      });
+
+      makeSmallBtn(lockRow, 154, "BLOQUEAR AHORA", false, [](lv_event_t*) {
+        UIShell::lockScreen(true);
+      });
+
+      // Dual-OTA Wi-Fi Remote Updater
+      lv_obj_t* otaRow = lv_obj_create(pane);
+      lv_obj_set_size(otaRow, 544, 42);
+      lv_obj_set_style_bg_opa(otaRow, LV_OPA_TRANSP, 0);
+      lv_obj_set_style_border_width(otaRow, 0, 0);
+      lv_obj_set_style_pad_all(otaRow, 0, 0);
+      lv_obj_set_flex_flow(otaRow, LV_FLEX_FLOW_ROW);
+      lv_obj_set_style_pad_column(otaRow, 8, 0);
+      lv_obj_remove_flag(otaRow, LV_OBJ_FLAG_SCROLLABLE);
+
+      lv_obj_t* taOta = lv_textarea_create(otaRow);
+      lv_obj_set_size(taOta, 376, 38);
+      lv_textarea_set_one_line(taOta, true);
+      lv_textarea_set_placeholder_text(taOta, "URL OTA (.bin) http://... o https://...");
+      lv_textarea_set_text(taOta, g_cfg.otaUrl.c_str());
+      UIKit::styleFlatBox(taOta, th.surface, th.border, 2);
+      lv_obj_set_style_text_color(taOta, UIKit::C(th.text), 0);
+      lv_obj_set_style_text_font(taOta, &font_sm_12, 0);
+      lv_obj_add_event_cb(taOta, [](lv_event_t* e) {
+        UIKit::attachKeyboard((lv_obj_t*)lv_event_get_target(e), [](lv_obj_t* input) {
+          if (!input) return;
+          g_cfg.otaUrl = lv_textarea_get_text(input);
+          g_cfg.save();
+        });
+      }, LV_EVENT_FOCUSED, nullptr);
+
+      makeSmallBtn(otaRow, 158, "ACTUALIZAR OTA", true, [](lv_event_t*) {
+        OtaUpdater::start(g_cfg.otaUrl);
+      });
+
+      m_otaStatusLbl = lv_label_create(pane);
+      lv_label_set_text(m_otaStatusLbl, OtaUpdater::g_statusText.c_str());
+      lv_obj_set_style_text_font(m_otaStatusLbl, &font_sm_12, 0);
+      lv_obj_set_style_text_color(m_otaStatusLbl, UIKit::C(th.accent), 0);
+
+      // Unified Power & Recovery Section
       lv_obj_t* pwrRow = lv_obj_create(pane);
-      lv_obj_set_size(pwrRow, 544, 58);
+      lv_obj_set_size(pwrRow, 544, 50);
       lv_obj_set_style_bg_opa(pwrRow, LV_OPA_TRANSP, 0);
       lv_obj_set_style_border_width(pwrRow, 0, 0);
       lv_obj_set_style_pad_all(pwrRow, 0, 0);
@@ -644,7 +717,7 @@ class SettingsApp : public IApp {
 
       auto makePwrBtn = [&](int w, const char* txt, uint32_t bg, uint32_t bd, uint32_t fg, lv_event_cb_t cb) {
         lv_obj_t* b = lv_btn_create(pwrRow);
-        lv_obj_set_size(b, w, 52);
+        lv_obj_set_size(b, w, 46);
         UIKit::styleFlatBox(b, bg, bd, 2);
         lv_obj_t* l = lv_label_create(b);
         lv_label_set_text(l, txt);
@@ -766,10 +839,14 @@ public:
       NetServices::g_bleListDirty = false;
       refreshBleList();
     }
+    if (OtaUpdater::g_dirty) {
+      OtaUpdater::g_dirty = false;
+      if (m_otaStatusLbl) lv_label_set_text(m_otaStatusLbl, OtaUpdater::g_statusText.c_str());
+    }
   }
 
   void onDestroy() override {
-    m_wifiListBox = m_wifiStatusLbl = m_bleListBox = m_bleStatusLbl = nullptr;
+    m_wifiListBox = m_wifiStatusLbl = m_bleListBox = m_bleStatusLbl = m_otaStatusLbl = nullptr;
   }
 };
 

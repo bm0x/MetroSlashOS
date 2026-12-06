@@ -25,8 +25,12 @@ enum class SettingsTab : uint8_t {
 
 void init();
 void tick(); // Called periodically from LVGL task / loop
-void handleTouchGesture(bool pressed, int16_t x, int16_t y); // Top-bar swipe-down / drawer swipe-up
+void handleTouchGesture(bool pressed, int16_t x, int16_t y); // 4-way gestures + Double-Tap Wake/Lock
+bool isScreenOff();
+void lockScreen(bool turnOffBacklight = true);
+void wakeToLockScreen();
 void navigateTo(Page page, SettingsTab tab = SettingsTab::WIFI);
+void navigateBack();
 void applyThemeAndRefresh();
 
 } // namespace UIShell

@@ -7,14 +7,16 @@
 #include "../core/pim_storage.h"
 #include "../services/net_services.h"
 #include "../services/web_engine.h"
+#include "../services/notif_center.h"
 #include <Waveshare7HAL.h>
 
 extern volatile uint32_t g_osCurrentFps;
 
 // ============================================================================
-// NOTHING // METRO OS v1.6 — SLIM MODULAR SHELL & APP MANAGER
-// Manages Status Bar, Bootscreen, Action Drawer, MicroSD Hot-Plug Events,
-// and Single-App Lifecycle (destroying Home/previous app completely on launch!)
+// NOTHING // METRO OS v1.9 — PURE-C 39.5 FPS COMPOSITOR SHELL
+//  - Pure-C Hardware VSYNC Screen Transitions (Zero LVGL Animation Lag!)
+//  - iPhone-Style Edge Gestures: Top-Down Drawer, Left-Right Back, Bottom-Up Home
+//  - Live Phone Notification Center (BLE GATT 0xFFF0 + HTTP Webhook) & Replies
 // ============================================================================
 
 namespace UIShell {
@@ -23,18 +25,25 @@ static lv_obj_t* s_root = nullptr;
 static lv_obj_t* s_statusBar = nullptr;
 static lv_obj_t* s_content = nullptr;
 static lv_obj_t* s_actionDrawer = nullptr;
+static lv_obj_t* s_lockOverlay = nullptr;
+static lv_obj_t* s_lockClockLbl = nullptr;
+static lv_obj_t* s_lockDateLbl = nullptr;
+static lv_obj_t* s_homePill = nullptr;
 static lv_obj_t* s_bootOverlay = nullptr;
 
 // Status bar labels
 static lv_obj_t* s_sbClock = nullptr;
 static lv_obj_t* s_sbThemeTag = nullptr;
+static lv_obj_t* s_sbNotif = nullptr;
 static lv_obj_t* s_sbWifi = nullptr;
 static lv_obj_t* s_sbBle = nullptr;
 static lv_obj_t* s_sbSd = nullptr;
 
-// Active app lifecycle
+// Active app lifecycle + Back stack
 static Page        s_currentPage = Page::BOOT;
 static SettingsTab s_settingsTab = SettingsTab::WIFI;
+static Page        s_prevPage = Page::START_TILES;
+static SettingsTab s_prevTab = SettingsTab::WIFI;
 static IApp*       s_activeApp = nullptr;
 
 // Bootscreen state
@@ -45,31 +54,215 @@ static int       s_bootProgress = 0;
 static bool      s_bootFinished = false;
 static bool      s_autoThemeApplied = false;
 
-// Top-bar vertical swipe gesture state (replaces MENU button!)
+// Power & Lock Screen State Machine (v2.0)
+enum class PowerState : uint8_t {
+  ACTIVE = 0,
+  LOCK_SCREEN,
+  SCREEN_OFF
+};
+static volatile PowerState s_powerState = PowerState::ACTIVE;
+static uint32_t  s_lastActivityMs = 0;
+
+// GT911 Double-Tap Wake & Status-Bar Double-Tap Lock detector
+static bool      s_prevPressed = false;
+static uint32_t  s_tapDownMs = 0;
+static int16_t   s_tapDownX = 0;
+static int16_t   s_tapDownY = 0;
+static uint32_t  s_lastWakeTapMs = 0;
+static int16_t   s_lastWakeTapX = 0;
+static int16_t   s_lastWakeTapY = 0;
+static uint32_t  s_lastTopTapMs = 0;
+
+// 4-Way Smartphone Edge Gesture State
 static bool      s_swipeTracking = false;
 static bool      s_swipeConsumed = false;
+static int16_t   s_swipeStartX = 0;
 static int16_t   s_swipeStartY = 0;
 static volatile bool s_pendingOpenDrawer = false;
 static volatile bool s_pendingCloseDrawer = false;
+static volatile bool s_pendingGestureBack = false;
+static volatile bool s_pendingGestureHome = false;
+static volatile bool s_pendingWakeLock = false;
+static volatile bool s_pendingUnlock = false;
+static volatile bool s_pendingLockOff = false;
 
-void handleTouchGesture(bool pressed, int16_t /*x*/, int16_t y) {
+static uint32_t  s_replyTargetId = 0;
+
+bool isScreenOff() {
+  return (s_powerState == PowerState::SCREEN_OFF);
+}
+
+static void buildLockScreen();
+static void dismissLockScreen(bool animated = true);
+
+void lockScreen(bool turnOffBacklight) {
   if (!s_bootFinished) return;
+  UIKit::closeModalAndKeyboard();
+  if (s_actionDrawer) {
+    lv_obj_delete(s_actionDrawer);
+    s_actionDrawer = nullptr;
+  }
+  if (!s_lockOverlay) {
+    buildLockScreen();
+    lv_refr_now(nullptr);
+  }
+  s_lastActivityMs = millis();
+  if (turnOffBacklight) {
+    s_powerState = PowerState::SCREEN_OFF;
+    BoardHAL::setBacklight(false);
+    Serial.println("[PWR] Screen OFF (Standby · GT911 Double-Tap Wake active)");
+  } else {
+    s_powerState = PowerState::LOCK_SCREEN;
+    BoardHAL::setBacklight(true);
+    Serial.println("[PWR] Lock Screen active");
+  }
+}
+
+void wakeToLockScreen() {
+  if (!s_bootFinished) return;
+  if (!s_lockOverlay) {
+    buildLockScreen();
+  }
+  s_powerState = PowerState::LOCK_SCREEN;
+  s_lastActivityMs = millis();
+  lv_obj_invalidate(lv_layer_top());
+  lv_refr_now(nullptr);
+  BoardHAL::setBacklight(true);
+  Serial.println("[PWR] Woke to Nothing-Metro Lock Screen");
+}
+
+static inline uint16_t hexToRgb565(uint32_t hex) {
+  uint8_t r = (uint8_t)((hex >> 16) & 0xFF);
+  uint8_t g = (uint8_t)((hex >> 8) & 0xFF);
+  uint8_t b = (uint8_t)(hex & 0xFF);
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static void updateHomePillVisibility() {
+  if (!s_homePill) return;
+  bool show = (s_bootFinished && s_currentPage != Page::START_TILES && !s_actionDrawer && !s_lockOverlay);
+  if (show) lv_obj_remove_flag(s_homePill, LV_OBJ_FLAG_HIDDEN);
+  else      lv_obj_add_flag(s_homePill, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void updateStatusNotifBadge() {
+  if (!s_sbNotif) return;
+  const auto& th = ThemeEngine::current();
+  int unread = NotifCenter::unreadCount();
+  if (unread > 0) {
+    char nb[16];
+    snprintf(nb, sizeof(nb), "MSG %d", unread);
+    lv_label_set_text(s_sbNotif, nb);
+    lv_obj_set_style_text_color(s_sbNotif, UIKit::C(th.accent), 0);
+  } else {
+    lv_label_set_text(s_sbNotif, "");
+  }
+}
+
+void handleTouchGesture(bool pressed, int16_t x, int16_t y) {
+  if (!s_bootFinished) return;
+  uint32_t now = millis();
+
+  // ---- STATE 1: SCREEN OFF -> GT911 DOUBLE-TAP TO WAKE ----
+  if (s_powerState == PowerState::SCREEN_OFF) {
+    if (pressed && !s_prevPressed) {
+      s_tapDownMs = now;
+      s_tapDownX = x;
+      s_tapDownY = y;
+    } else if (!pressed && s_prevPressed) {
+      if (g_cfg.doubleTapWake && (now - s_tapDownMs <= 340)) {
+        int16_t dx = s_tapDownX - s_lastWakeTapX; if (dx < 0) dx = -dx;
+        int16_t dy = s_tapDownY - s_lastWakeTapY; if (dy < 0) dy = -dy;
+        if (s_lastWakeTapMs > 0 && (now - s_lastWakeTapMs <= 460) && dx < 95 && dy < 95) {
+          s_lastWakeTapMs = 0;
+          s_pendingWakeLock = true;
+        } else {
+          s_lastWakeTapMs = now;
+          s_lastWakeTapX = s_tapDownX;
+          s_lastWakeTapY = s_tapDownY;
+        }
+      }
+    }
+    s_prevPressed = pressed;
+    return;
+  }
+
+  if (pressed) s_lastActivityMs = now;
+
+  // ---- STATE 2: LOCK SCREEN -> SWIPE UP FROM CENTER/BOTTOM TO UNLOCK ----
+  if (s_powerState == PowerState::LOCK_SCREEN) {
+    if (pressed) {
+      if (!s_swipeTracking) {
+        s_swipeTracking = true;
+        s_swipeConsumed = false;
+        s_swipeStartX = x;
+        s_swipeStartY = y;
+      } else if (!s_swipeConsumed) {
+        int16_t dx = x - s_swipeStartX; int16_t adx = dx < 0 ? -dx : dx;
+        int16_t dy = y - s_swipeStartY; int16_t ady = dy < 0 ? -dy : dy;
+        if (s_swipeStartY >= 180 && dy <= -52 && ady > adx) {
+          s_swipeConsumed = true;
+          s_pendingUnlock = true;
+        }
+      }
+    } else {
+      s_swipeTracking = false;
+      s_swipeConsumed = false;
+    }
+    s_prevPressed = pressed;
+    return;
+  }
+
+  // ---- STATE 3: ACTIVE -> DOUBLE-TAP STATUS BAR TO LOCK + 4-WAY EDGE GESTURES ----
+  if (pressed && !s_prevPressed) {
+    s_tapDownMs = now;
+    s_tapDownX = x;
+    s_tapDownY = y;
+  } else if (!pressed && s_prevPressed) {
+    // Double-tap on Status Bar (right of brand logo, y <= 38) -> Instant Screen Lock!
+    if (!s_actionDrawer && s_tapDownY <= 38 && s_tapDownX >= 220 && (now - s_tapDownMs <= 280)) {
+      if (s_lastTopTapMs > 0 && (now - s_lastTopTapMs <= 420)) {
+        s_lastTopTapMs = 0;
+        s_pendingLockOff = true;
+      } else {
+        s_lastTopTapMs = now;
+      }
+    }
+  }
+  s_prevPressed = pressed;
+
   if (pressed) {
     if (!s_swipeTracking) {
       s_swipeTracking = true;
       s_swipeConsumed = false;
+      s_swipeStartX = x;
       s_swipeStartY = y;
     } else if (!s_swipeConsumed) {
+      int16_t dx = x - s_swipeStartX;
       int16_t dy = y - s_swipeStartY;
-      // Swipe DOWN from top Status Bar (y <= 56) -> Pull open Action Drawer!
-      if (!s_actionDrawer && s_swipeStartY <= 56 && dy >= 36) {
+      int16_t adx = dx < 0 ? -dx : dx;
+      int16_t ady = dy < 0 ? -dy : dy;
+
+      // 1. Top Edge Swipe DOWN -> Pull open Action Drawer + Notifications
+      if (!s_actionDrawer && s_swipeStartY <= 56 && dy >= 34 && dy > adx) {
         s_swipeConsumed = true;
         s_pendingOpenDrawer = true;
       }
-      // Swipe UP inside Action Drawer -> Close Action Drawer!
-      else if (s_actionDrawer && dy <= -44) {
+      // 2. Action Drawer Swipe UP -> Retract Action Drawer
+      else if (s_actionDrawer && dy <= -42 && ady > adx) {
         s_swipeConsumed = true;
         s_pendingCloseDrawer = true;
+      }
+      // 3. iPhone Bottom Edge Swipe UP -> Return straight to Home!
+      else if (!s_actionDrawer && s_currentPage != Page::START_TILES &&
+               s_swipeStartY >= 426 && dy <= -42 && ady > adx) {
+        s_swipeConsumed = true;
+        s_pendingGestureHome = true;
+      }
+      // 4. iPhone Left Edge Swipe RIGHT -> Navigate Back!
+      else if (!s_actionDrawer && s_swipeStartX <= 42 && dx >= 50 && dx > ady) {
+        s_swipeConsumed = true;
+        s_pendingGestureBack = true;
       }
     }
   } else {
@@ -78,17 +271,148 @@ void handleTouchGesture(bool pressed, int16_t /*x*/, int16_t y) {
   }
 }
 
-static void closeActionDrawer() {
-  if (s_actionDrawer) {
-    lv_anim_delete(s_actionDrawer, nullptr);
-    lv_obj_delete(s_actionDrawer);
-    s_actionDrawer = nullptr;
+// ============================================================================
+// Pure-C Hardware VSYNC Transition Runner (Zero LVGL Animation Overhead!)
+// ============================================================================
+template <typename BuildFn>
+static void runCompositedTransition(rgb_trans_type_t transType, int frames, BuildFn&& applyUiChange) {
+  auto& at = BoardHAL::g_state.antitear;
+  bool canComposite = (BoardHAL::g_state.antitear_ok && transType != RGB_TRANS_NONE);
+
+  if (!canComposite) {
+    applyUiChange();
+    return;
+  }
+
+  BoardHAL::markUiBusy(400);
+
+  // 1. Snapshot currently displayed screen directly from PSRAM front-buffer (~4 ms)
+  rgb_transition_capture_old(&at);
+
+  // 2. Apply LVGL widget tree changes and render ONCE silently into hidden back-buffer
+  rgb_antitear_set_capture_mode(&at, true);
+  applyUiChange();
+  lv_obj_invalidate(lv_screen_active());
+  lv_obj_invalidate(lv_layer_top());
+  lv_refr_now(nullptr);
+  rgb_antitear_set_capture_mode(&at, false);
+
+  if (at.captured_fb) {
+    rgb_transition_capture_new(&at, at.captured_fb);
+    uint16_t acc565 = hexToRgb565(ThemeEngine::current().accent);
+    // 3. Play locked 39.5 FPS pure-C scanline compositor animation!
+    rgb_transition_play(&at, transType, 36, acc565, frames);
   }
 }
 
-static void toggleActionDrawer() {
-  if (s_actionDrawer) { closeActionDrawer(); return; }
+static void toggleActionDrawer(bool animated = true);
+
+static void openNotifReplyModal(uint32_t notifId, const String& sender, const String& preview) {
+  s_replyTargetId = notifId;
   const auto& th = ThemeEngine::current();
+
+  lv_obj_t* overlay = UIKit::createModalContainer(208, true);
+  lv_obj_t* card = lv_obj_create(overlay);
+  lv_obj_set_size(card, 772, 184);
+  lv_obj_center(card);
+  UIKit::styleFlatBox(card, th.surface, th.accent, 2);
+  lv_obj_set_style_pad_all(card, 12, 0);
+  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* ttl = lv_label_create(card);
+  String t = "RESPONDER A: " + sender;
+  lv_label_set_text(ttl, t.c_str());
+  lv_obj_set_style_text_font(ttl, &font_sg_16, 0);
+  lv_obj_set_style_text_color(ttl, UIKit::C(th.accent), 0);
+
+  lv_obj_t* pv = lv_label_create(card);
+  lv_label_set_text(pv, preview.c_str());
+  lv_obj_set_width(pv, 742);
+  lv_label_set_long_mode(pv, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_font(pv, &font_sm_12, 0);
+  lv_obj_set_style_text_color(pv, UIKit::C(th.muted), 0);
+  lv_obj_align(pv, LV_ALIGN_TOP_LEFT, 0, 22);
+
+  lv_obj_t* ta = lv_textarea_create(card);
+  lv_obj_set_size(ta, 744, 42);
+  lv_obj_align(ta, LV_ALIGN_TOP_LEFT, 0, 44);
+  lv_textarea_set_one_line(ta, true);
+  lv_textarea_set_placeholder_text(ta, "Escribe una respuesta rápida...");
+  UIKit::styleFlatBox(ta, th.bg, th.accent, 2);
+  lv_obj_set_style_text_color(ta, UIKit::C(th.text), 0);
+  lv_obj_set_style_text_font(ta, &font_sg_16, 0);
+
+  // Quick reply presets row + Cancel/Send
+  auto makeQuickBtn = [&](int x, int w, const char* txt, bool primary, lv_event_cb_t cb, void* ud = nullptr) {
+    lv_obj_t* b = lv_btn_create(card);
+    lv_obj_set_pos(b, x, 98);
+    lv_obj_set_size(b, w, 36);
+    UIKit::styleFlatBox(b, primary ? th.accent : th.surface2, primary ? th.accent : th.border, 2);
+    lv_obj_t* l = lv_label_create(b);
+    lv_label_set_text(l, txt);
+    lv_obj_set_style_text_font(l, &font_sm_12, 0);
+    lv_obj_set_style_text_color(l, UIKit::C(primary ? 0xFFFFFF : th.text), 0);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+  };
+
+  makeQuickBtn(0,   100, "CANCELAR", false, [](lv_event_t*) { UIKit::closeModalAndKeyboard(); });
+  makeQuickBtn(110, 96,  "OK",       false, [](lv_event_t*) {
+    NotifCenter::sendReply(s_replyTargetId, "OK");
+    UIKit::closeModalAndKeyboard();
+    UIKit::showToast("RESPUESTA ENVIADA: OK");
+  });
+  makeQuickBtn(216, 132, "YA VOY",   false, [](lv_event_t*) {
+    NotifCenter::sendReply(s_replyTargetId, "Ya voy");
+    UIKit::closeModalAndKeyboard();
+    UIKit::showToast("RESPUESTA ENVIADA: YA VOY");
+  });
+  makeQuickBtn(358, 186, "TE LLAMO LUEGO", false, [](lv_event_t*) {
+    NotifCenter::sendReply(s_replyTargetId, "Te llamo luego");
+    UIKit::closeModalAndKeyboard();
+    UIKit::showToast("RESPUESTA ENVIADA");
+  });
+  makeQuickBtn(556, 188, "ENVIAR ->", true, [](lv_event_t* e) {
+    lv_obj_t* input = (lv_obj_t*)lv_event_get_user_data(e);
+    if (input) {
+      String txt = lv_textarea_get_text(input);
+      if (txt.length() > 0) {
+        NotifCenter::sendReply(s_replyTargetId, txt);
+        UIKit::showToast("RESPUESTA ENVIADA AL TELÉFONO");
+      }
+    }
+    UIKit::closeModalAndKeyboard();
+  }, ta);
+
+  UIKit::attachKeyboard(ta, [](lv_obj_t* input) {
+    if (input) {
+      String txt = lv_textarea_get_text(input);
+      if (txt.length() > 0) {
+        NotifCenter::sendReply(s_replyTargetId, txt);
+        UIKit::showToast("RESPUESTA ENVIADA AL TELÉFONO");
+      }
+    }
+    UIKit::closeModalAndKeyboard();
+  });
+}
+
+static void closeActionDrawer(bool animated = true) {
+  if (!s_actionDrawer) return;
+  auto doClose = [&]() {
+    if (s_actionDrawer) {
+      lv_obj_delete(s_actionDrawer);
+      s_actionDrawer = nullptr;
+    }
+    updateHomePillVisibility();
+  };
+  if (animated) runCompositedTransition(RGB_TRANS_DRAWER_UP, 8, doClose);
+  else          doClose();
+}
+
+static void buildActionDrawerWidgets() {
+  const auto& th = ThemeEngine::current();
+  NotifCenter::markAllRead();
+  updateStatusNotifBadge();
 
   s_actionDrawer = lv_obj_create(lv_layer_top());
   lv_obj_set_size(s_actionDrawer, 800, 444);
@@ -96,40 +420,44 @@ static void toggleActionDrawer() {
   lv_obj_set_style_bg_color(s_actionDrawer, UIKit::C(th.bg), 0);
   lv_obj_set_style_bg_opa(s_actionDrawer, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(s_actionDrawer, 0, 0);
-  lv_obj_set_style_pad_all(s_actionDrawer, 20, 0);
+  lv_obj_set_style_pad_all(s_actionDrawer, 14, 0);
   lv_obj_remove_flag(s_actionDrawer, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* hdr = lv_label_create(s_actionDrawer);
-  lv_label_set_text(hdr, "CENTRO DE ACCIONES");
-  lv_obj_set_style_text_font(hdr, &font_doto_28, 0);
-  lv_obj_set_style_text_color(hdr, UIKit::C(th.text), 0);
+  lv_label_set_text(hdr, "ACCIONES Y NOTIFICACIONES");
+  lv_obj_set_style_text_font(hdr, &font_sm_14, 0);
+  lv_obj_set_style_text_color(hdr, UIKit::C(th.accent), 0);
 
-  lv_obj_t* closeBtn = lv_btn_create(s_actionDrawer);
-  lv_obj_set_size(closeBtn, 110, 36);
-  lv_obj_align(closeBtn, LV_ALIGN_TOP_RIGHT, 0, 0);
-  UIKit::styleFlatBox(closeBtn, th.surface2, th.border, 2);
-  lv_obj_t* cl = lv_label_create(closeBtn);
-  lv_label_set_text(cl, "CERRAR X");
-  lv_obj_set_style_text_font(cl, &font_sm_12, 0);
-  lv_obj_set_style_text_color(cl, UIKit::C(th.text), 0);
-  lv_obj_center(cl);
-  lv_obj_add_event_cb(closeBtn, [](lv_event_t*) { closeActionDrawer(); }, LV_EVENT_CLICKED, nullptr);
+  char statBuf[120];
+  snprintf(statBuf, sizeof(statBuf), "v2.0 · %lu FPS · IP %s · SD %s",
+           (unsigned long)g_osCurrentFps,
+           WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "OFF",
+           BoardHAL::g_state.sd_ok ? "OK" : "--");
+  lv_obj_t* stLbl = lv_label_create(s_actionDrawer);
+  lv_label_set_text(stLbl, statBuf);
+  lv_obj_set_style_text_font(stLbl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(stLbl, UIKit::C(th.muted), 0);
+  lv_obj_align(stLbl, LV_ALIGN_TOP_RIGHT, 0, 2);
 
-  auto makeQuickTile = [&](int col, int row, const char* title, const char* state, bool active, lv_event_cb_t cb) {
+  // Compact 6 Quick-Control Row (6 x 122px)
+  auto makeQuickTile = [&](int idx, const char* title, const char* state, bool active, lv_event_cb_t cb) {
     lv_obj_t* t = lv_btn_create(s_actionDrawer);
-    lv_obj_set_size(t, 240, 108);
-    lv_obj_set_pos(t, col * 258, 56 + row * 124);
+    lv_obj_set_size(t, 122, 72);
+    lv_obj_set_pos(t, idx * 130, 28);
     UIKit::styleFlatBox(t, active ? th.accent : th.surface, active ? th.accent : th.border, 2);
-    lv_obj_set_style_pad_all(t, 14, 0);
+    lv_obj_set_style_pad_all(t, 8, 0);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t* lt = lv_label_create(t);
     lv_label_set_text(lt, title);
-    lv_obj_set_style_text_font(lt, &font_sg_20, 0);
+    lv_obj_set_style_text_font(lt, &font_sg_16, 0);
     lv_obj_set_style_text_color(lt, UIKit::C(active ? 0xFFFFFF : th.text), 0);
     lv_obj_align(lt, LV_ALIGN_TOP_LEFT, 0, 0);
 
     lv_obj_t* ls = lv_label_create(t);
     lv_label_set_text(ls, state);
+    lv_obj_set_width(ls, 104);
+    lv_label_set_long_mode(ls, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(ls, &font_sm_12, 0);
     lv_obj_set_style_text_color(ls, UIKit::C(active ? 0xF0F0F0 : th.muted), 0);
     lv_obj_align(ls, LV_ALIGN_BOTTOM_LEFT, 0, 0);
@@ -138,63 +466,119 @@ static void toggleActionDrawer() {
   };
 
   bool wifiOn = NetServices::g_wifiEnabled;
-  makeQuickTile(0, 0, "Wi-Fi", wifiOn ? (WiFi.status() == WL_CONNECTED ? WiFi.SSID().c_str() : "ENCENDIDO") : "APAGADO", wifiOn,
-    [](lv_event_t*) { NetServices::setWifiEnabled(!NetServices::g_wifiEnabled); closeActionDrawer(); toggleActionDrawer(); });
-
-  makeQuickTile(1, 0, "Bluetooth LE", g_cfg.bleEnabled ? "ACTIVO (BLE 5.0)" : "APAGADO", g_cfg.bleEnabled,
-    [](lv_event_t*) { NetServices::setBleEnabled(!g_cfg.bleEnabled); closeActionDrawer(); toggleActionDrawer(); });
-
-  makeQuickTile(2, 0, "Cambiar Tema", th.name, true,
+  makeQuickTile(0, "Wi-Fi", wifiOn ? (WiFi.status() == WL_CONNECTED ? "OK" : "ON") : "OFF", wifiOn,
+    [](lv_event_t*) { NetServices::setWifiEnabled(!NetServices::g_wifiEnabled); closeActionDrawer(false); toggleActionDrawer(false); });
+  makeQuickTile(1, "BLE", g_cfg.bleEnabled ? "5.0 LE" : "OFF", g_cfg.bleEnabled,
+    [](lv_event_t*) { NetServices::setBleEnabled(!g_cfg.bleEnabled); closeActionDrawer(false); toggleActionDrawer(false); });
+  makeQuickTile(2, "Tema", th.code, true,
     [](lv_event_t*) {
       uint8_t next = (ThemeEngine::g_activeId + 1) % THEME_COUNT;
       g_cfg.themeId = next; g_cfg.save(); ThemeEngine::set(next);
-      closeActionDrawer(); applyThemeAndRefresh();
+      closeActionDrawer(false); applyThemeAndRefresh();
     });
+  makeQuickTile(3, "Bloquear",  "REPOSO", false, [](lv_event_t*) { lockScreen(true); });
+  makeQuickTile(4, "Reiniciar", "LIMPIO", false, [](lv_event_t*) { UIKit::systemReboot(); });
+  makeQuickTile(5, "Recovery",  "V2.1",   false, [](lv_event_t*) { UIKit::rebootToRecovery(); });
 
-  makeQuickTile(0, 1, "Reiniciar", "REINICIO LIMPIO", false,
-    [](lv_event_t*) { UIKit::systemReboot(); });
+  // ---- PHONE NOTIFICATION CENTER FEED ----
+  lv_obj_t* nHdr = lv_label_create(s_actionDrawer);
+  lv_label_set_text(nHdr, "NOTIFICACIONES DEL TELÉFONO (TOCA PARA RESPONDER)");
+  lv_obj_set_style_text_font(nHdr, &font_sm_12, 0);
+  lv_obj_set_style_text_color(nHdr, UIKit::C(th.muted), 0);
+  lv_obj_set_pos(nHdr, 0, 114);
 
-  makeQuickTile(1, 1, "Apagar", "SUSPENSIÓN PROFUNDA", false,
-    [](lv_event_t*) { UIKit::systemPowerOff(); });
+  lv_obj_t* clrBtn = lv_btn_create(s_actionDrawer);
+  lv_obj_set_size(clrBtn, 94, 24);
+  lv_obj_set_pos(clrBtn, 678, 108);
+  UIKit::styleFlatBox(clrBtn, th.surface2, th.border, 2);
+  lv_obj_t* cl = lv_label_create(clrBtn);
+  lv_label_set_text(cl, "LIMPIAR");
+  lv_obj_set_style_text_font(cl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(cl, UIKit::C(th.text), 0);
+  lv_obj_center(cl);
+  lv_obj_add_event_cb(clrBtn, [](lv_event_t*) {
+    NotifCenter::clearAll();
+    closeActionDrawer(false);
+    toggleActionDrawer(false);
+  }, LV_EVENT_CLICKED, nullptr);
 
-  makeQuickTile(2, 1, "Recovery", "ARRANQUE / SD FLASH", false,
-    [](lv_event_t*) { UIKit::rebootToRecovery(); });
+  lv_obj_t* feed = lv_obj_create(s_actionDrawer);
+  lv_obj_set_pos(feed, 0, 138);
+  lv_obj_set_size(feed, 772, 246);
+  UIKit::styleFlatBox(feed, th.surface, th.border, 2);
+  lv_obj_set_style_pad_all(feed, 10, 0);
+  lv_obj_set_flex_flow(feed, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(feed, 8, 0);
 
-  lv_obj_t* foot = lv_obj_create(s_actionDrawer);
-  lv_obj_set_size(foot, 756, 72);
-  lv_obj_align(foot, LV_ALIGN_BOTTOM_MID, 0, -26);
-  UIKit::styleFlatBox(foot, th.surface, th.border, 2);
-  lv_obj_set_style_pad_all(foot, 10, 0);
-  lv_obj_remove_flag(foot, LV_OBJ_FLAG_SCROLLABLE);
+  std::vector<PhoneNotif> copy;
+  NotifCenter::ensureMutex();
+  if (xSemaphoreTake(NotifCenter::g_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    copy = NotifCenter::g_notifs;
+    xSemaphoreGive(NotifCenter::g_mutex);
+  }
 
-  char statBuf[220];
-  snprintf(statBuf, sizeof(statBuf),
-           "NOTHING-METRO v1.8 // %lu FPS (VSYNC) · PSRAM: %u KB · SRAM: %u KB\n"
-           "RED // IP: %s  ·  MICROSD: %s (%llu MB)",
-           (unsigned long)g_osCurrentFps,
-           (unsigned)(ESP.getFreePsram() / 1024),
-           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-           WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0",
-           BoardHAL::g_state.sd_ok ? "MONTADA" : "NO DETECTADA",
-           (unsigned long long)BoardHAL::g_state.sd_total_mb);
+  if (copy.empty()) {
+    lv_obj_t* emp = lv_label_create(feed);
+    String hint = "Sin notificaciones aún.\nEnvía desde tu teléfono escaneando el QR en YouTube Music (/api/notify)\no por Bluetooth LE GATT servicio 0xFFF0 / 0xFFF1 (APP|REMITENTE|MENSAJE).";
+    lv_label_set_text(emp, hint.c_str());
+    lv_obj_set_width(emp, 744);
+    lv_obj_set_style_text_font(emp, &font_sm_14, 0);
+    lv_obj_set_style_text_color(emp, UIKit::C(th.muted), 0);
+  } else {
+    for (const auto& n : copy) {
+      lv_obj_t* card = lv_btn_create(feed);
+      lv_obj_set_size(card, 746, 68);
+      UIKit::styleFlatBox(card, th.bg, n.replied ? th.border : th.accent, 2);
+      lv_obj_set_style_pad_hor(card, 12, 0);
+      lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
 
-  lv_obj_t* fl = lv_label_create(foot);
-  lv_label_set_text(fl, statBuf);
-  lv_obj_set_style_text_font(fl, &font_sm_14, 0);
-  lv_obj_set_style_text_color(fl, UIKit::C(th.muted), 0);
-  lv_obj_align(fl, LV_ALIGN_LEFT_MID, 4, 0);
+      lv_obj_t* topL = lv_label_create(card);
+      String hdrStr = n.app + " · " + n.sender + "  (" + n.timeStr + ")";
+      lv_label_set_text(topL, hdrStr.c_str());
+      lv_obj_set_style_text_font(topL, &font_sm_12, 0);
+      lv_obj_set_style_text_color(topL, UIKit::C(th.accent), 0);
+      lv_obj_align(topL, LV_ALIGN_TOP_LEFT, 0, 6);
 
-  // Bottom Swipe-Up Drag Handle
+      lv_obj_t* msgL = lv_label_create(card);
+      String bodyStr = n.replied ? (n.message + "  [RESP: " + n.replyText + "]") : n.message;
+      lv_label_set_text(msgL, bodyStr.c_str());
+      lv_obj_set_width(msgL, 620);
+      lv_label_set_long_mode(msgL, LV_LABEL_LONG_DOT);
+      lv_obj_set_style_text_font(msgL, &font_sg_16, 0);
+      lv_obj_set_style_text_color(msgL, UIKit::C(th.text), 0);
+      lv_obj_align(msgL, LV_ALIGN_BOTTOM_LEFT, 0, -8);
+
+      lv_obj_t* act = lv_label_create(card);
+      lv_label_set_text(act, n.replied ? "ENVIADO" : "RESPONDER >");
+      lv_obj_set_style_text_font(act, &font_sm_12, 0);
+      lv_obj_set_style_text_color(act, UIKit::C(n.replied ? th.muted : th.accent2), 0);
+      lv_obj_align(act, LV_ALIGN_RIGHT_MID, 0, 0);
+
+      struct ReplyCtx { uint32_t id; String sender; String msg; };
+      ReplyCtx* rc = new ReplyCtx{n.id, n.sender, n.message};
+      lv_obj_add_event_cb(card, [](lv_event_t* e) {
+        ReplyCtx* r = (ReplyCtx*)lv_event_get_user_data(e);
+        if (r) {
+          uint32_t id = r->id; String s = r->sender; String m = r->msg;
+          closeActionDrawer(false);
+          openNotifReplyModal(id, s, m);
+        }
+      }, LV_EVENT_CLICKED, rc);
+      lv_obj_add_event_cb(card, [](lv_event_t* e) { delete (ReplyCtx*)lv_event_get_user_data(e); }, LV_EVENT_DELETE, rc);
+    }
+  }
+
+  // Bottom Swipe-Up Handle
   lv_obj_t* handle = lv_btn_create(s_actionDrawer);
-  lv_obj_set_size(handle, 280, 22);
-  lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, 4);
+  lv_obj_set_size(handle, 280, 26);
+  lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, 6);
   lv_obj_set_style_bg_opa(handle, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(handle, 0, 0);
   lv_obj_set_style_pad_all(handle, 0, 0);
-  lv_obj_add_event_cb(handle, [](lv_event_t*) { closeActionDrawer(); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(handle, [](lv_event_t*) { closeActionDrawer(true); }, LV_EVENT_CLICKED, nullptr);
 
   lv_obj_t* hPill = lv_obj_create(handle);
-  lv_obj_set_size(hPill, 64, 4);
+  lv_obj_set_size(hPill, 72, 4);
   lv_obj_align(hPill, LV_ALIGN_TOP_MID, 0, 2);
   UIKit::styleFlatBox(hPill, th.accent, th.accent, 2);
   lv_obj_remove_flag(hPill, LV_OBJ_FLAG_CLICKABLE);
@@ -205,8 +589,13 @@ static void toggleActionDrawer() {
   lv_obj_set_style_text_color(hLbl, UIKit::C(th.muted), 0);
   lv_obj_align(hLbl, LV_ALIGN_BOTTOM_MID, 0, 0);
 
-  // Smooth vertical pull-down animation from Status Bar!
-  UIKit::animateSlideVertical(s_actionDrawer, -40, 36, 110);
+  updateHomePillVisibility();
+}
+
+static void toggleActionDrawer(bool animated) {
+  if (s_actionDrawer) { closeActionDrawer(animated); return; }
+  if (animated) runCompositedTransition(RGB_TRANS_DRAWER_DOWN, 8, [&]() { buildActionDrawerWidgets(); });
+  else          buildActionDrawerWidgets();
 }
 
 static void buildStatusBar() {
@@ -230,7 +619,7 @@ static void buildStatusBar() {
   lv_obj_set_style_pad_all(homeArea, 0, 0);
   lv_obj_remove_flag(homeArea, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_event_cb(homeArea, [](lv_event_t*) {
-    closeActionDrawer();
+    closeActionDrawer(false);
     UIKit::closeModalAndKeyboard();
     navigateTo(Page::START_TILES);
   }, LV_EVENT_CLICKED, nullptr);
@@ -269,6 +658,11 @@ static void buildStatusBar() {
   lv_obj_set_style_pad_column(rightBox, 10, 0);
   lv_obj_remove_flag(rightBox, LV_OBJ_FLAG_SCROLLABLE);
 
+  s_sbNotif = lv_label_create(rightBox);
+  lv_label_set_text(s_sbNotif, "");
+  lv_obj_set_style_text_font(s_sbNotif, &font_sm_12, 0);
+  lv_obj_set_style_text_color(s_sbNotif, UIKit::C(th.accent), 0);
+
   s_sbSd = lv_label_create(rightBox);
   lv_label_set_text(s_sbSd, BoardHAL::g_state.sd_ok ? "SD" : "--");
   lv_obj_set_style_text_font(s_sbSd, &font_sm_12, 0);
@@ -284,13 +678,167 @@ static void buildStatusBar() {
   lv_obj_set_style_text_font(s_sbWifi, &font_sm_12, 0);
   lv_obj_set_style_text_color(s_sbWifi, UIKit::C(th.muted), 0);
 
-  // Subtle Nothing-style swipe-down pill cue at bottom center of status bar (no MENU button!)
+  // Subtle Nothing-style swipe-down indicator pill
   lv_obj_t* swipeCue = lv_obj_create(s_statusBar);
   lv_obj_set_size(swipeCue, 44, 3);
   lv_obj_align(swipeCue, LV_ALIGN_BOTTOM_MID, 0, -1);
   UIKit::styleFlatBox(swipeCue, th.border, th.border, 2);
   lv_obj_remove_flag(swipeCue, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_remove_flag(swipeCue, LV_OBJ_FLAG_SCROLLABLE);
+
+  updateStatusNotifBadge();
+}
+
+static void buildLockScreen() {
+  const auto& th = ThemeEngine::current();
+  if (s_lockOverlay) {
+    lv_obj_delete(s_lockOverlay);
+    s_lockOverlay = nullptr;
+  }
+  s_lockClockLbl = s_lockDateLbl = nullptr;
+
+  s_lockOverlay = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(s_lockOverlay, 800, 480);
+  lv_obj_set_pos(s_lockOverlay, 0, 0);
+  UIKit::styleFlatBox(s_lockOverlay, 0x000000, 0x000000, 0);
+  lv_obj_set_style_pad_all(s_lockOverlay, 24, 0);
+  lv_obj_remove_flag(s_lockOverlay, LV_OBJ_FLAG_SCROLLABLE);
+
+  // Top telemetry bar
+  lv_obj_t* dot = lv_obj_create(s_lockOverlay);
+  lv_obj_set_size(dot, 10, 10);
+  lv_obj_align(dot, LV_ALIGN_TOP_LEFT, 0, 4);
+  UIKit::styleFlatBox(dot, th.accent, th.accent, LV_RADIUS_CIRCLE);
+
+  lv_obj_t* brand = lv_label_create(s_lockOverlay);
+  lv_label_set_text(brand, "NOTHING // METRO OS v2.0  ·  BLOQUEADO");
+  lv_obj_set_style_text_font(brand, &font_sm_12, 0);
+  lv_obj_set_style_text_color(brand, UIKit::C(th.muted), 0);
+  lv_obj_align(brand, LV_ALIGN_TOP_LEFT, 18, 2);
+
+  char stLine[64];
+  snprintf(stLine, sizeof(stLine), "%s  ·  %s  ·  %s",
+           WiFi.status() == WL_CONNECTED ? "WI-FI OK" : "SIN WI-FI",
+           g_cfg.bleEnabled ? "BLE 5.0" : "BLE-",
+           BoardHAL::g_state.sd_ok ? "SD OK" : "--");
+  lv_obj_t* stR = lv_label_create(s_lockOverlay);
+  lv_label_set_text(stR, stLine);
+  lv_obj_set_style_text_font(stR, &font_sm_12, 0);
+  lv_obj_set_style_text_color(stR, UIKit::C(th.muted), 0);
+  lv_obj_align(stR, LV_ALIGN_TOP_RIGHT, 0, 2);
+
+  // Giant Hero Dot-Matrix Clock + Date
+  char tBuf[24], dBuf[48];
+  UIKit::getFormattedTime(tBuf, sizeof(tBuf), dBuf, sizeof(dBuf));
+
+  s_lockClockLbl = lv_label_create(s_lockOverlay);
+  lv_label_set_text(s_lockClockLbl, tBuf);
+  lv_obj_set_style_text_font(s_lockClockLbl, &font_doto_48, 0);
+  lv_obj_set_style_text_color(s_lockClockLbl, UIKit::C(0xFFFFFF), 0);
+  lv_obj_align(s_lockClockLbl, LV_ALIGN_TOP_MID, 0, 42);
+
+  s_lockDateLbl = lv_label_create(s_lockOverlay);
+  String dFull = String(dBuf) + "  ·  " + g_cfg.ownerName;
+  lv_label_set_text(s_lockDateLbl, dFull.c_str());
+  lv_obj_set_style_text_font(s_lockDateLbl, &font_sm_14, 0);
+  lv_obj_set_style_text_color(s_lockDateLbl, UIKit::C(th.accent), 0);
+  lv_obj_align(s_lockDateLbl, LV_ALIGN_TOP_MID, 0, 108);
+
+  // Up to 2 live incoming phone notifications on Lock Screen
+  std::vector<PhoneNotif> copy;
+  NotifCenter::ensureMutex();
+  if (xSemaphoreTake(NotifCenter::g_mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+    for (size_t i = 0; i < NotifCenter::g_notifs.size() && i < 2; i++) {
+      copy.push_back(NotifCenter::g_notifs[i]);
+    }
+    xSemaphoreGive(NotifCenter::g_mutex);
+  }
+
+  int cardY = 152;
+  if (copy.empty()) {
+    lv_obj_t* idleCard = lv_obj_create(s_lockOverlay);
+    lv_obj_set_size(idleCard, 560, 56);
+    lv_obj_align(idleCard, LV_ALIGN_TOP_MID, 0, cardY + 24);
+    UIKit::styleFlatBox(idleCard, 0x101010, 0x262626, 2);
+    lv_obj_remove_flag(idleCard, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t* il = lv_label_create(idleCard);
+    lv_label_set_text(il, "SIN NOTIFICACIONES PENDIENTES · DOBLE TOQUE PARA DESPERTAR");
+    lv_obj_set_style_text_font(il, &font_sm_12, 0);
+    lv_obj_set_style_text_color(il, UIKit::C(th.muted), 0);
+    lv_obj_center(il);
+  } else {
+    for (const auto& n : copy) {
+      lv_obj_t* nc = lv_obj_create(s_lockOverlay);
+      lv_obj_set_size(nc, 620, 62);
+      lv_obj_align(nc, LV_ALIGN_TOP_MID, 0, cardY);
+      UIKit::styleFlatBox(nc, 0x121212, th.accent, 2);
+      lv_obj_set_style_pad_hor(nc, 14, 0);
+      lv_obj_remove_flag(nc, LV_OBJ_FLAG_SCROLLABLE);
+
+      lv_obj_t* nh = lv_label_create(nc);
+      String hs = n.app + " · " + n.sender + " (" + n.timeStr + ")";
+      lv_label_set_text(nh, hs.c_str());
+      lv_obj_set_style_text_font(nh, &font_sm_12, 0);
+      lv_obj_set_style_text_color(nh, UIKit::C(th.accent), 0);
+      lv_obj_align(nh, LV_ALIGN_TOP_LEFT, 0, 6);
+
+      lv_obj_t* nm = lv_label_create(nc);
+      lv_label_set_text(nm, n.message.c_str());
+      lv_obj_set_width(nm, 590);
+      lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+      lv_obj_set_style_text_font(nm, &font_sg_16, 0);
+      lv_obj_set_style_text_color(nm, UIKit::C(0xFFFFFF), 0);
+      lv_obj_align(nm, LV_ALIGN_BOTTOM_LEFT, 0, -6);
+
+      cardY += 74;
+    }
+  }
+
+  // Quick Screen-Off Standby button
+  lv_obj_t* sleepBtn = lv_btn_create(s_lockOverlay);
+  lv_obj_set_size(sleepBtn, 210, 38);
+  lv_obj_align(sleepBtn, LV_ALIGN_BOTTOM_MID, 0, -54);
+  UIKit::styleFlatBox(sleepBtn, 0x141414, 0x333333, 2);
+  lv_obj_t* sl = lv_label_create(sleepBtn);
+  lv_label_set_text(sl, "APAGAR PANTALLA");
+  lv_obj_set_style_text_font(sl, &font_sm_12, 0);
+  lv_obj_set_style_text_color(sl, UIKit::C(th.muted), 0);
+  lv_obj_center(sl);
+  lv_obj_add_event_cb(sleepBtn, [](lv_event_t*) { lockScreen(true); }, LV_EVENT_CLICKED, nullptr);
+
+  // Unlock swipe cue
+  lv_obj_t* pill = lv_obj_create(s_lockOverlay);
+  lv_obj_set_size(pill, 120, 4);
+  lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -24);
+  UIKit::styleFlatBox(pill, th.accent, th.accent, 2);
+  lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+
+  lv_obj_t* hint = lv_label_create(s_lockOverlay);
+  lv_label_set_text(hint, "^ DESLIZA HACIA ARRIBA PARA DESBLOQUEAR ^");
+  lv_obj_set_style_text_font(hint, &font_sm_12, 0);
+  lv_obj_set_style_text_color(hint, UIKit::C(0xCCCCCC), 0);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+  updateHomePillVisibility();
+}
+
+static void dismissLockScreen(bool animated) {
+  if (!s_lockOverlay) {
+    s_powerState = PowerState::ACTIVE;
+    return;
+  }
+  auto doUnlock = [&]() {
+    if (s_lockOverlay) {
+      lv_obj_delete(s_lockOverlay);
+      s_lockOverlay = nullptr;
+      s_lockClockLbl = s_lockDateLbl = nullptr;
+    }
+    s_powerState = PowerState::ACTIVE;
+    s_lastActivityMs = millis();
+    updateHomePillVisibility();
+  };
+  if (animated) runCompositedTransition(RGB_TRANS_HOME_UP, 9, doUnlock);
+  else          doUnlock();
 }
 
 static void buildBootScreen() {
@@ -301,7 +849,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "NOTHING // METRO OS v1.8  ·  VSYNC · QR YTM · SWIPE UI");
+  lv_label_set_text(topTag, "NOTHING // METRO OS v2.0  ·  STABLE · LOCK · OTA · C COMPOSITOR");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
@@ -334,7 +882,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO MOTOR METRO v1.8...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO NOTHING-METRO v2.0...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, UIKit::C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -359,33 +907,59 @@ static IApp* resolveApp(Page page) {
   }
 }
 
+static void navigateInternal(Page page, SettingsTab tab, rgb_trans_type_t transType) {
+  if (s_currentPage != Page::BOOT && s_currentPage != page) {
+    s_prevPage = s_currentPage;
+    s_prevTab  = s_settingsTab;
+  }
+
+  auto swapApp = [&]() {
+    if (s_activeApp) {
+      s_activeApp->onDestroy();
+      s_activeApp = nullptr;
+    }
+    UIKit::closeModalAndKeyboard();
+    lv_anim_delete(s_content, nullptr);
+    lv_obj_clean(s_content);
+    lv_obj_set_pos(s_content, 0, 36);
+
+    s_currentPage = page;
+    s_settingsTab = tab;
+    s_activeApp = resolveApp(page);
+    if (s_activeApp) {
+      s_activeApp->onCreate(s_content, tab);
+    }
+    updateHomePillVisibility();
+  };
+
+  if (transType != RGB_TRANS_NONE) {
+    runCompositedTransition(transType, 9, swapApp);
+  } else {
+    swapApp();
+  }
+}
+
 void navigateTo(Page page, SettingsTab tab) {
-  Page prevPage = s_currentPage;
-  bool shouldAnimate = (prevPage != Page::BOOT && prevPage != page);
-  int slideDir = (page == Page::START_TILES) ? -1 : 1;
-
-  // 1. Destroy previous app COMPLETELY (frees 100% of its widgets & timers!)
-  if (s_activeApp) {
-    s_activeApp->onDestroy();
-    s_activeApp = nullptr;
+  rgb_trans_type_t trans = RGB_TRANS_NONE;
+  if (s_currentPage != Page::BOOT && s_currentPage != page) {
+    trans = (page == Page::START_TILES) ? RGB_TRANS_POP_RIGHT : RGB_TRANS_PUSH_LEFT;
   }
-  UIKit::closeModalAndKeyboard();
-  lv_anim_delete(s_content, nullptr);
-  lv_obj_clean(s_content);
-  lv_obj_set_pos(s_content, 0, 36);
+  navigateInternal(page, tab, trans);
+}
 
-  // 2. Instantiate ONLY the requested modular app
-  s_currentPage = page;
-  s_settingsTab = tab;
-  s_activeApp = resolveApp(page);
-  if (s_activeApp) {
-    s_activeApp->onCreate(s_content, tab);
+void navigateBack() {
+  if (s_actionDrawer) {
+    closeActionDrawer(true);
+    return;
   }
+  if (s_currentPage == Page::START_TILES) return;
 
-  // 3. Play lightweight, zero-stutter Metro entrance choreography!
-  if (shouldAnimate) {
-    UIKit::animateMetroEntrance(s_content, slideDir);
+  if (s_currentPage == Page::WEB_BROWSER && WebEngine::canGoBack()) {
+    WebEngine::goBack();
+    return;
   }
+  Page dst = (s_prevPage != s_currentPage && s_prevPage != Page::BOOT) ? s_prevPage : Page::START_TILES;
+  navigateInternal(dst, s_prevTab, RGB_TRANS_POP_RIGHT);
 }
 
 void applyThemeAndRefresh() {
@@ -394,7 +968,7 @@ void applyThemeAndRefresh() {
   if (s_content) lv_obj_set_style_bg_color(s_content, UIKit::C(th.bg), 0);
   buildStatusBar();
   if (s_bootFinished) {
-    navigateTo(s_currentPage, s_settingsTab);
+    navigateInternal(s_currentPage, s_settingsTab, RGB_TRANS_NONE);
   }
 }
 
@@ -416,6 +990,15 @@ void init() {
   lv_obj_set_style_pad_all(s_content, 0, 0);
   lv_obj_remove_flag(s_content, LV_OBJ_FLAG_SCROLLABLE);
 
+  // Sleek iPhone / NothingOS Home Gesture Pill at bottom center
+  s_homePill = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(s_homePill, 116, 4);
+  lv_obj_align(s_homePill, LV_ALIGN_BOTTOM_MID, 0, -4);
+  UIKit::styleFlatBox(s_homePill, 0xAAAAAA, 0xAAAAAA, 2);
+  lv_obj_remove_flag(s_homePill, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(s_homePill, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(s_homePill, LV_OBJ_FLAG_HIDDEN);
+
   buildBootScreen();
 }
 
@@ -428,42 +1011,118 @@ void tick() {
 
   // 1. Animated Bootscreen Sequence
   if (!s_bootFinished) {
-    if (now - lastBootStep >= 50) {
+    if (now - lastBootStep >= 45) {
       lastBootStep = now;
       s_bootProgress += 5;
       if (s_bootProgress > 100) s_bootProgress = 100;
-      if (s_bootBar) lv_bar_set_value(s_bootBar, s_bootProgress, LV_ANIM_ON);
+      if (s_bootBar) lv_bar_set_value(s_bootBar, s_bootProgress, LV_ANIM_OFF);
       if (s_bootPctLbl) {
         char pb[16]; snprintf(pb, sizeof(pb), "%02d%%", s_bootProgress);
         lv_label_set_text(s_bootPctLbl, pb);
       }
       if (s_bootStepLbl) {
-        if (s_bootProgress < 25)      lv_label_set_text(s_bootStepLbl, "HAL // DUAL-FB VSYNC @ 16MHZ · DIRTY SYNC");
-        else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 HOT-PLUG ACTIVO" : "STORAGE // CMD0 HOT-PLUG SD LISTO");
-        else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "MEDIA // BLE HID REMOTE + QR YTM BRIDGE");
-        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "NET // WI-FI · BLE 5.0 · METRONET v1.8");
-        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METRO START SCREEN");
+        if (s_bootProgress < 25)      lv_label_set_text(s_bootStepLbl, "HAL // COMPOSITOR C 39.5 FPS · DUAL-FB VSYNC");
+        else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 + NVS WEAR-GUARD" : "STORAGE // CMD0 HOT-PLUG + NVS WEAR-GUARD");
+        else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "PWR // LOCK SCREEN · DOBLE TOQUE GT911 · OTA");
+        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "BRIDGE // BLE HID · GATT 0xFFF0 · QR YTM");
+        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO NOTHING-METRO OS v2.0");
       }
       if (s_bootProgress >= 100) {
         s_bootFinished = true;
+        s_lastActivityMs = millis();
         if (s_bootOverlay) { lv_obj_delete(s_bootOverlay); s_bootOverlay = nullptr; }
-        navigateTo(Page::START_TILES);
+        navigateInternal(Page::START_TILES, SettingsTab::WIFI, RGB_TRANS_NONE);
       }
     }
     return;
   }
 
-  // 1b. Handle Top-Bar Swipe-Down / Drawer Swipe-Up gestures safely on LVGL thread
+  // 1a. Power & Lock Screen State Machine Events
+  if (s_pendingWakeLock) {
+    s_pendingWakeLock = false;
+    wakeToLockScreen();
+  }
+  if (s_pendingUnlock) {
+    s_pendingUnlock = false;
+    dismissLockScreen(true);
+  }
+  if (s_pendingLockOff) {
+    s_pendingLockOff = false;
+    lockScreen(true);
+  }
+
+  // Auto-timeout from Lock Screen -> Screen OFF after 12 seconds
+  if (s_powerState == PowerState::LOCK_SCREEN && (now - s_lastActivityMs >= 12000)) {
+    lockScreen(true);
+  }
+  // Configurable Auto-Lock from Active -> Screen OFF after inactivity
+  if (s_powerState == PowerState::ACTIVE && g_cfg.autoLockSec > 0 &&
+      (now - s_lastActivityMs >= (uint32_t)g_cfg.autoLockSec * 1000UL)) {
+    lockScreen(true);
+  }
+
+  // Wake Lock Screen briefly when a new phone notification arrives during standby!
+  if (NotifCenter::g_hasNewToast && s_powerState == PowerState::SCREEN_OFF) {
+    NotifCenter::g_hasNewToast = false;
+    wakeToLockScreen();
+    updateStatusNotifBadge();
+    return;
+  }
+
+  if (s_powerState == PowerState::SCREEN_OFF) {
+    return;
+  }
+
+  // Keep Lock Screen clock updated every second while visible
+  if (s_powerState == PowerState::LOCK_SCREEN) {
+    if (now - lastBarRefresh >= 1000) {
+      lastBarRefresh = now;
+      char tBuf[24], dBuf[48];
+      UIKit::getFormattedTime(tBuf, sizeof(tBuf), dBuf, sizeof(dBuf));
+      if (s_lockClockLbl) lv_label_set_text(s_lockClockLbl, tBuf);
+      if (s_lockDateLbl) {
+        String dFull = String(dBuf) + "  ·  " + g_cfg.ownerName;
+        lv_label_set_text(s_lockDateLbl, dFull.c_str());
+      }
+    }
+    return;
+  }
+
+  // 1b. Handle 4-Way Smartphone Edge Gestures on LVGL thread
   if (s_pendingOpenDrawer) {
     s_pendingOpenDrawer = false;
-    if (!s_actionDrawer) toggleActionDrawer();
+    if (!s_actionDrawer) toggleActionDrawer(true);
   }
   if (s_pendingCloseDrawer) {
     s_pendingCloseDrawer = false;
-    closeActionDrawer();
+    closeActionDrawer(true);
+  }
+  if (s_pendingGestureHome) {
+    s_pendingGestureHome = false;
+    if (s_currentPage != Page::START_TILES) {
+      navigateInternal(Page::START_TILES, SettingsTab::WIFI, RGB_TRANS_HOME_UP);
+    }
+  }
+  if (s_pendingGestureBack) {
+    s_pendingGestureBack = false;
+    navigateBack();
   }
 
-  // 2. Real-time MicroSD Hot-Plug Event Handler (reloads SD data without reboot!)
+  // 1c. Incoming Phone Notification Toast & Badge Refresh
+  if (NotifCenter::g_hasNewToast) {
+    NotifCenter::g_hasNewToast = false;
+    UIKit::showToast(NotifCenter::g_latestToastText.c_str(), 3600);
+    updateStatusNotifBadge();
+    if (s_actionDrawer) {
+      closeActionDrawer(false);
+      toggleActionDrawer(false);
+    }
+  } else if (NotifCenter::g_dirty) {
+    NotifCenter::g_dirty = false;
+    updateStatusNotifBadge();
+  }
+
+  // 2. Real-time MicroSD Hot-Plug Event Handler
   if (BoardHAL::g_state.sd_event_changed) {
     BoardHAL::g_state.sd_event_changed = false;
     const auto& th = ThemeEngine::current();
@@ -482,11 +1141,11 @@ void tick() {
       UIKit::showToast("MICROSD EXTRAÍDA (MODO NVS INTERNO)");
     }
     if (s_currentPage == Page::SETTINGS && s_settingsTab == SettingsTab::SYSTEM_SD) {
-      navigateTo(Page::SETTINGS, SettingsTab::SYSTEM_SD);
+      navigateInternal(Page::SETTINGS, SettingsTab::SYSTEM_SD, RGB_TRANS_NONE);
     }
   }
 
-  // 3. Tick ONLY the single active modular app!
+  // 3. Tick ONLY the single active modular app
   if (s_activeApp) {
     s_activeApp->onTick();
   }

@@ -47,6 +47,8 @@ inline String g_wifiStatusText = "Sin conexión";
 inline std::vector<WifiNetInfo> g_wifiList;
 inline bool g_wifiListDirty = false;
 inline bool g_ntpSynced = false;
+inline uint32_t g_wifiNextRetryMs = 0;
+inline uint32_t g_wifiRetryBackoffMs = 5000;
 
 // BLE state
 inline bool g_bleInitialized = false;
@@ -283,6 +285,8 @@ inline void pollWifi() {
 
   wl_status_t st = WiFi.status();
   if (st == WL_CONNECTED) {
+    g_wifiRetryBackoffMs = 5000;
+    g_wifiNextRetryMs = 0;
     if (g_wifiConnecting || !g_ntpSynced) {
       g_wifiConnecting = false;
       g_wifiStatusText = WiFi.SSID() + " (" + WiFi.localIP().toString() + ")";
@@ -292,11 +296,24 @@ inline void pollWifi() {
         g_ntpSynced = true;
       }
     }
-  } else if (g_wifiConnecting) {
-    if (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL) {
+  } else {
+    if (g_wifiConnecting && (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL)) {
       g_wifiConnecting = false;
-      g_wifiStatusText = "Error al conectar (verifica clave)";
+      g_wifiStatusText = "Sin red (reintento automático...)";
       g_wifiListDirty = true;
+    }
+    // Smart exponential-backoff auto-reconnect (5s -> 15s -> 30s) without blocking LVGL!
+    if (g_cfg.wifiAutoConnect && g_cfg.wifiSsid.length() > 0 && !g_wifiScanning) {
+      if (g_wifiNextRetryMs == 0) {
+        g_wifiNextRetryMs = now + g_wifiRetryBackoffMs;
+      } else if ((int32_t)(now - g_wifiNextRetryMs) >= 0) {
+        Serial.printf("[NET] Auto-reconnecting Wi-Fi '%s' (backoff=%lu ms)...\n",
+                      g_cfg.wifiSsid.c_str(), (unsigned long)g_wifiRetryBackoffMs);
+        WiFi.reconnect();
+        g_wifiConnecting = true;
+        g_wifiRetryBackoffMs = (g_wifiRetryBackoffMs < 15000) ? 15000 : 30000;
+        g_wifiNextRetryMs = now + g_wifiRetryBackoffMs;
+      }
     }
   }
 }

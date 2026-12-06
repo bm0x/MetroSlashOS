@@ -44,11 +44,14 @@ bool rgb_antitear_init(rgb_antitear_t* ctx,
   ctx->panel    = panel;
   ctx->fb0      = fb0;
   ctx->fb1      = fb1;
+  ctx->front_fb = fb0;
+  ctx->captured_fb = fb1;
   ctx->h_res    = h_res;
   ctx->v_res    = v_res;
   ctx->fb_bytes = (size_t)h_res * (size_t)v_res * sizeof(uint16_t);
   ctx->dirty_y1 = (int32_t)v_res;
   ctx->dirty_y2 = -1;
+  ctx->capture_only = false;
 
   // Clear both PSRAM framebuffers cleanly and write back CPU cache
   memset(fb0, 0, ctx->fb_bytes);
@@ -77,8 +80,40 @@ void rgb_antitear_mark_dirty(rgb_antitear_t* ctx, int32_t y1, int32_t y2) {
   if (y2 > ctx->dirty_y2) ctx->dirty_y2 = y2;
 }
 
+void rgb_antitear_set_capture_mode(rgb_antitear_t* ctx, bool enable) {
+  if (!ctx) return;
+  ctx->capture_only = enable;
+  if (enable) ctx->captured_fb = NULL;
+}
+
+void rgb_antitear_sync_both_fbs(rgb_antitear_t* ctx, const uint16_t* final_frame) {
+  if (!ctx || !final_frame || !ctx->fb0 || !ctx->fb1) return;
+  uint16_t* back = (ctx->front_fb == ctx->fb0) ? ctx->fb1 : ctx->fb0;
+  if (back != final_frame) {
+    memcpy(back, final_frame, ctx->fb_bytes);
+  }
+  ctx->dirty_y1 = 0;
+  ctx->dirty_y2 = (int32_t)ctx->v_res - 1;
+  rgb_antitear_commit_frame(ctx, back);
+  // Now old front is back; mirror final_frame into it so both FBs match 100%
+  uint16_t* other = (ctx->front_fb == ctx->fb0) ? ctx->fb1 : ctx->fb0;
+  if (other != final_frame) {
+    memcpy(other, final_frame, ctx->fb_bytes);
+    esp_cache_msync(other, ctx->fb_bytes,
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+  }
+}
+
 void rgb_antitear_commit_frame(rgb_antitear_t* ctx, void* completed_fb) {
   if (!ctx || !ctx->panel || !completed_fb) return;
+
+  // In capture mode, record where LVGL rendered without flipping the visible LCD buffer
+  if (ctx->capture_only) {
+    ctx->captured_fb = (uint16_t*)completed_fb;
+    ctx->dirty_y1 = (int32_t)ctx->v_res;
+    ctx->dirty_y2 = -1;
+    return;
+  }
 
   // 1. Flush ONLY the dirty scanlines from CPU D-Cache -> Octal PSRAM (4x-15x faster!)
   if (ctx->dirty_y2 >= ctx->dirty_y1 && ctx->dirty_y1 >= 0 && ctx->dirty_y2 < (int32_t)ctx->v_res) {
@@ -96,6 +131,7 @@ void rgb_antitear_commit_frame(rgb_antitear_t* ctx, void* completed_fb) {
 
   // 2. Zero-copy buffer flip inside esp_lcd_panel_rgb (pointer matches fb0 or fb1)
   esp_lcd_panel_draw_bitmap(ctx->panel, 0, 0, (int)ctx->h_res, (int)ctx->v_res, completed_fb);
+  ctx->front_fb = (uint16_t*)completed_fb;
 
   // 3. Synchronize with next hardware VSYNC so LVGL never writes into active front-buffer
   if (s_guiReadySem && s_vsyncEndSem) {

@@ -12,15 +12,19 @@ struct OSConfig {
   // Appearance & Seasonal
   uint8_t themeId = 0; // 0=Nothing Metro, 1=Metro Classic, 2=Navidad, 3=Año Nuevo, 4=Halloween, 5=Cumpleaños
   bool autoThemeByDate = true;
-  uint8_t bdayMonth = 0; // 0 = desactivado hasta que configures tu fecha real en Ajustes
+  uint8_t bdayMonth = 0; // 0 = desactivado
   uint8_t bdayDay = 0;
   String ownerName = "RAFAEL";
+
+  // Power & Lock Screen (v2.0)
+  uint16_t autoLockSec = 60; // 0=OFF, 30, 60, 300
+  bool doubleTapWake = true;
 
   // Time
   int8_t tzOffsetHours = -3;
   bool format24h = true;
 
-  // Per-App Settings
+  // Per-App & OTA Settings
   String ytmCompanionUrl = "http://192.168.1.100:8090";
   String ytmAccountEmail = "cuenta@gmail.com";
   bool ytmAutoPoll = false;
@@ -28,48 +32,74 @@ struct OSConfig {
   String browserHomeUrl = "https://feeds.bbci.co.uk/mundo/rss.xml";
   bool browserReaderMode = true;
 
+  String otaUrl = "";
+
   void load() {
     Preferences p;
     p.begin("nmetro", true);
-    wifiSsid         = p.getString("w_ssid", "");
-    wifiPass         = p.getString("w_pass", "");
-    wifiAutoConnect  = p.getBool("w_auto", true);
-    bleEnabled       = p.getBool("ble_en", true);
-    themeId          = p.getUChar("theme", 0);
+    wifiSsid          = p.getString("w_ssid", "");
+    wifiPass          = p.getString("w_pass", "");
+    wifiAutoConnect   = p.getBool("w_auto", true);
+    bleEnabled        = p.getBool("ble_en", true);
+    themeId           = p.getUChar("theme", 0);
     if (themeId > 5) themeId = 0;
-    autoThemeByDate  = p.getBool("t_auto", true);
-    bdayMonth        = p.getUChar("b_mon", 0);
-    bdayDay          = p.getUChar("b_day", 0);
-    ownerName        = p.getString("owner", "RAFAEL");
-    tzOffsetHours    = p.getChar("tz", -3);
-    format24h        = p.getBool("f24h", true);
-    ytmCompanionUrl  = p.getString("ytm_url", "http://192.168.1.100:8090");
-    ytmAccountEmail  = p.getString("ytm_acc", "cuenta@gmail.com");
-    ytmAutoPoll      = p.getBool("ytm_poll", false);
-    browserHomeUrl   = p.getString("web_home", "https://feeds.bbci.co.uk/mundo/rss.xml");
+    autoThemeByDate   = p.getBool("t_auto", true);
+    bdayMonth         = p.getUChar("b_mon", 0);
+    bdayDay           = p.getUChar("b_day", 0);
+    ownerName         = p.getString("owner", "RAFAEL");
+    autoLockSec       = p.getUShort("alock", 60);
+    doubleTapWake     = p.getBool("dtwake", true);
+    tzOffsetHours     = p.getChar("tz", -3);
+    format24h         = p.getBool("f24h", true);
+    ytmCompanionUrl   = p.getString("ytm_url", "http://192.168.1.100:8090");
+    ytmAccountEmail   = p.getString("ytm_acc", "cuenta@gmail.com");
+    ytmAutoPoll       = p.getBool("ytm_poll", false);
+    browserHomeUrl    = p.getString("web_home", "https://feeds.bbci.co.uk/mundo/rss.xml");
     browserReaderMode = p.getBool("web_rdr", true);
+    otaUrl            = p.getString("ota_url", "");
     p.end();
   }
 
+  // Smart Flash/NVS Wear-Leveling Save: writes ONLY modified keys so SPI1 Flash
+  // isn't erased unnecessarily (protects Flash endurance & avoids PSRAM bus stalls!).
   void save() const {
     Preferences p;
     p.begin("nmetro", false);
-    p.putString("w_ssid", wifiSsid);
-    p.putString("w_pass", wifiPass);
-    p.putBool("w_auto", wifiAutoConnect);
-    p.putBool("ble_en", bleEnabled);
-    p.putUChar("theme", themeId);
-    p.putBool("t_auto", autoThemeByDate);
-    p.putUChar("b_mon", bdayMonth);
-    p.putUChar("b_day", bdayDay);
-    p.putString("owner", ownerName);
-    p.putChar("tz", tzOffsetHours);
-    p.putBool("f24h", format24h);
-    p.putString("ytm_url", ytmCompanionUrl);
-    p.putString("ytm_acc", ytmAccountEmail);
-    p.putBool("ytm_poll", ytmAutoPoll);
-    p.putString("web_home", browserHomeUrl);
-    p.putBool("web_rdr", browserReaderMode);
+    auto putStrDiff = [&](const char* k, const String& v) {
+      if (!p.isKey(k) || p.getString(k, "") != v) p.putString(k, v);
+    };
+    auto putBoolDiff = [&](const char* k, bool v) {
+      if (!p.isKey(k) || p.getBool(k, !v) != v) p.putBool(k, v);
+    };
+    auto putUCharDiff = [&](const char* k, uint8_t v) {
+      if (!p.isKey(k) || p.getUChar(k, (uint8_t)(v ^ 1)) != v) p.putUChar(k, v);
+    };
+    auto putCharDiff = [&](const char* k, int8_t v) {
+      if (!p.isKey(k) || p.getChar(k, (int8_t)(v ^ 1)) != v) p.putChar(k, v);
+    };
+    auto putUShortDiff = [&](const char* k, uint16_t v) {
+      if (!p.isKey(k) || p.getUShort(k, (uint16_t)(v ^ 1)) != v) p.putUShort(k, v);
+    };
+
+    putStrDiff("w_ssid", wifiSsid);
+    putStrDiff("w_pass", wifiPass);
+    putBoolDiff("w_auto", wifiAutoConnect);
+    putBoolDiff("ble_en", bleEnabled);
+    putUCharDiff("theme", themeId);
+    putBoolDiff("t_auto", autoThemeByDate);
+    putUCharDiff("b_mon", bdayMonth);
+    putUCharDiff("b_day", bdayDay);
+    putStrDiff("owner", ownerName);
+    putUShortDiff("alock", autoLockSec);
+    putBoolDiff("dtwake", doubleTapWake);
+    putCharDiff("tz", tzOffsetHours);
+    putBoolDiff("f24h", format24h);
+    putStrDiff("ytm_url", ytmCompanionUrl);
+    putStrDiff("ytm_acc", ytmAccountEmail);
+    putBoolDiff("ytm_poll", ytmAutoPoll);
+    putStrDiff("web_home", browserHomeUrl);
+    putBoolDiff("web_rdr", browserReaderMode);
+    putStrDiff("ota_url", otaUrl);
     p.end();
   }
 };

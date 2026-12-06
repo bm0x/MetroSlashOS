@@ -6,6 +6,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "rgb_antitear.h"
+#include "rgb_transition.h"
 #include "esp32s3_rom_boot.h"
 
 // ============================================================================
@@ -285,6 +286,7 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   if (num_fbs >= 2 && g_state.fb0 && g_state.fb1) {
     g_state.antitear_ok = rgb_antitear_init(&g_state.antitear, g_state.panel,
                                             g_state.fb0, g_state.fb1, LCD_H_RES, LCD_V_RES);
+    rgb_transition_init(LCD_H_RES, LCD_V_RES);
     esp_lcd_panel_draw_bitmap(g_state.panel, 0, 0, LCD_H_RES, LCD_V_RES, g_state.fb0);
   } else if (g_state.fb0) {
     memset(g_state.fb0, 0, LCD_H_RES * LCD_V_RES * sizeof(uint16_t));

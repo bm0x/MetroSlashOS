@@ -5,6 +5,8 @@
 #include <BLE.h>
 #include <hid/HIDTypes.h>
 #include "net_services.h"
+#include "notif_center.h"
+#include "../ui/ui_shell.h"
 
 // ============================================================================
 // YOUTUBE MUSIC PHONE BRIDGE — BLE 5.0 HID MEDIA REMOTE + QR HTTP COMPANION
@@ -54,6 +56,8 @@ inline bool g_hidReady = false;
 inline volatile bool g_hidPhoneConnected = false;
 inline String g_hidPeerAddr = "";
 inline BLECharacteristic g_mediaChar;
+inline BLECharacteristic g_notifRxChar;
+inline BLECharacteristic g_notifTxChar;
 
 inline bool g_httpStarted = false;
 inline bool g_phoneWebPaired = false;
@@ -94,6 +98,54 @@ inline void initBleHid() {
   hid.reportMap(kMediaReportMap, sizeof(kMediaReportMap));
   hid.setBatteryLevel(100);
   g_mediaChar = hid.inputReport(HID_REPORT_ID_MEDIA);
+
+  // Custom BLE Notification, Song Metadata & Quick-Reply GATT Service (0xFFF0):
+  //  - 0xFFF1 (Write): Phone sends "APP|SENDER|MESSAGE" or "META|TITLE|ARTIST|ALBUM"
+  //  - 0xFFF2 (Notify): ESP32 sends "REPLY|ID|SENDER|TEXT"
+  BLEService notifSvc = server.createService(BLEUUID((uint16_t)0xFFF0));
+  if (notifSvc) {
+    g_notifRxChar = notifSvc.createCharacteristic(
+        BLEUUID((uint16_t)0xFFF1),
+        BLEProperty::Read | BLEProperty::Write,
+        BLEPermission::ReadWriteOpen);
+    if (g_notifRxChar) {
+      g_notifRxChar.onWrite([](BLECharacteristic chr, const BLEConnInfo&) {
+        String raw = chr.getStringValue();
+        raw.trim();
+        if (raw.length() == 0) return;
+        if (raw.startsWith("META|")) {
+          int p1 = raw.indexOf('|', 5);
+          int p2 = (p1 >= 0) ? raw.indexOf('|', p1 + 1) : -1;
+          if (p1 > 5) {
+            NetServices::g_ytm.title = raw.substring(5, p1);
+            NetServices::g_ytm.artist = (p2 > p1) ? raw.substring(p1 + 1, p2) : raw.substring(p1 + 1);
+            if (p2 > p1) NetServices::g_ytm.album = raw.substring(p2 + 1);
+            NetServices::g_ytm.playing = true;
+            NetServices::g_ytmDirty = true;
+          }
+          return;
+        }
+        int p1 = raw.indexOf('|');
+        int p2 = (p1 >= 0) ? raw.indexOf('|', p1 + 1) : -1;
+        if (p1 > 0 && p2 > p1) {
+          NotifCenter::push(raw.substring(0, p1), raw.substring(p1 + 1, p2), raw.substring(p2 + 1));
+        } else {
+          NotifCenter::push("Bluetooth", "Teléfono", raw);
+        }
+      });
+    }
+    g_notifTxChar = notifSvc.createCharacteristic(
+        BLEUUID((uint16_t)0xFFF2),
+        BLEProperty::Read | BLEProperty::Notify,
+        BLEPermission::ReadWriteOpen);
+  }
+
+  NotifCenter::g_bleReplyEmitter = [](const String& payload) {
+    if (g_hidReady && g_hidPhoneConnected && g_notifTxChar) {
+      g_notifTxChar.setValue(payload.c_str());
+      g_notifTxChar.notify();
+    }
+  };
 
   server.start();
 
@@ -145,11 +197,13 @@ inline String buildPhoneHtml() {
     ".row{display:flex;gap:8px}.row button{flex:1}"
     ".muted{color:#9a9a9a;font-size:13px;line-height:1.45}"
     "</style></head><body>"
-    "<div class='card'><div class='tag'>NOTHING // METRO OS v1.8</div>"
-    "<h1>PUENTE YOUTUBE MUSIC</h1>"
+    "<div class='card'><div class='tag'>NOTHING // METRO OS v2.0</div>"
+    "<h1>PUENTE TELÉFONO · YTM · NOTIF</h1>"
     "<div class='muted'>ESP32 IP: <b>" + ip + "</b><br>"
     "Bluetooth HID: <b style='color:" + String(g_hidPhoneConnected ? "#2ed573" : "#ffa502") + "'>" + hidStatus + "</b></div>"
     "<a class='btn' href='https://music.youtube.com' target='_blank'>ABRIR YOUTUBE MUSIC EN ESTE TELÉFONO -></a>"
+    "<div class='row'><button class='btn btn2' onclick=\"fetch('/api/lock?mode=lock')\">BLOQUEAR PANTALLA</button>"
+    "<button class='btn btn2' onclick=\"fetch('/api/lock?mode=wake')\">DESPERTAR</button></div>"
     "</div>"
     "<div class='card'><div class='tag'>PASO 1 · CONTROL DIRECTO (SIN APPS)</div>"
     "<p class='muted'>Abre <b>Ajustes &gt; Bluetooth</b> en tu teléfono y vincula <b>Nothing-Metro-S3</b>. "
@@ -161,11 +215,24 @@ inline String buildPhoneHtml() {
     "<input name='album' placeholder='Álbum / Playlist' value='" + NetServices::g_ytm.album + "'>"
     "<button class='btn' type='submit'>ENVIAR METADATOS AL ESP32</button>"
     "</form></div>"
+    "<div class='card'><div class='tag'>PASO 3 · NOTIFICACIONES Y RESPUESTAS</div>"
+    "<p class='muted'>Para recibir WhatsApp/SMS en el ESP32: usa MacroDroid/Tasker (Android) o Atajos (iPhone) enviando un POST a <b>http://" + ip + "/api/notify</b> (campos: app, sender, msg) o por BLE GATT servicio <b>0xFFF0 / 0xFFF1</b>.</p>"
+    "<form action='/api/notify' method='POST'>"
+    "<input name='app' placeholder='App (ej. WhatsApp)' value='WhatsApp'>"
+    "<input name='sender' placeholder='Remitente' value='Mi Teléfono'>"
+    "<input name='msg' placeholder='Escribe una notificación de prueba...'>"
+    "<button class='btn btn2' type='submit'>ENVIAR NOTIFICACIÓN AL ESP32</button>"
+    "</form></div>"
     "<div class='card'><div class='tag'>CONTROL RÁPIDO BIDIRECCIONAL</div><div class='row'>"
     "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=prev')\">|&lt; ANT</button>"
     "<button class='btn' onclick=\"fetch('/api/cmd?c=toggle')\">PLAY / PAUSA</button>"
     "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=next')\">SIG &gt;|</button>"
-    "</div></div></body></html>";
+    "<div class='card'><div class='tag'>RESPUESTAS DESDE EL ESP32 (EN VIVO)</div>"
+    "<div id='rep' class='muted'>Esperando respuestas...</div></div>"
+    "<script>setInterval(()=>{fetch('/api/replies').then(r=>r.json()).then(a=>{"
+    "document.getElementById('rep').innerHTML=a.length?a.map(x=>'<b>'+x.sender+'</b>: '+x.reply).join('<br>'):'Sin respuestas aún.';"
+    "}).catch(()=>{});},3000);</script>"
+    "</body></html>";
   return html;
 }
 
@@ -216,8 +283,50 @@ inline void startHttpBridgeIfReady() {
   g_http.on("/api/state", HTTP_GET, []() {
     String j = "{\"playing\":" + String(NetServices::g_ytm.playing ? "true" : "false") +
                ",\"hid\":" + String(g_hidPhoneConnected ? "true" : "false") +
-               ",\"cmd\":\"" + g_lastCmd + "\",\"seq\":" + String(g_cmdSeq) + "}";
+               ",\"cmd\":\"" + g_lastCmd + "\",\"seq\":" + String(g_cmdSeq) +
+               ",\"unread\":" + String(NotifCenter::unreadCount()) + "}";
     g_http.send(200, "application/json", j);
+  });
+
+  g_http.on("/api/notify", HTTP_POST, []() {
+    g_phoneWebPaired = true;
+    String app = g_http.hasArg("app") ? g_http.arg("app") : "Teléfono";
+    String sender = g_http.hasArg("sender") ? g_http.arg("sender") : "Mensaje";
+    String msg = g_http.hasArg("msg") ? g_http.arg("msg") : g_http.arg("plain");
+    msg.trim();
+    if (msg.length() > 0) {
+      NotifCenter::push(app, sender, msg);
+    }
+    if (g_http.hasArg("app") || g_http.hasArg("sender")) {
+      g_http.sendHeader("Location", "/ytm");
+      g_http.send(303, "text/plain", "OK");
+    } else {
+      g_http.send(200, "application/json", "{\"ok\":true}");
+    }
+  });
+
+  g_http.on("/api/replies", HTTP_GET, []() {
+    String out = "[";
+    NotifCenter::ensureMutex();
+    if (xSemaphoreTake(NotifCenter::g_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+      for (size_t i = 0; i < NotifCenter::g_replyQueue.size(); i++) {
+        const auto& r = NotifCenter::g_replyQueue[i];
+        if (i > 0) out += ",";
+        String esc = r.reply; esc.replace("\"", "'");
+        out += "{\"id\":" + String(r.notifId) + ",\"app\":\"" + r.app +
+               "\",\"sender\":\"" + r.sender + "\",\"reply\":\"" + esc + "\"}";
+      }
+      xSemaphoreGive(NotifCenter::g_mutex);
+    }
+    out += "]";
+    g_http.send(200, "application/json", out);
+  });
+
+  g_http.on("/api/lock", HTTP_GET, []() {
+    String mode = g_http.arg("mode");
+    if (mode == "wake") UIShell::wakeToLockScreen();
+    else                UIShell::lockScreen(true);
+    g_http.send(200, "application/json", "{\"ok\":true}");
   });
 
   g_http.begin();
@@ -226,8 +335,17 @@ inline void startHttpBridgeIfReady() {
 }
 
 inline void poll() {
+  static uint32_t lastAdvGuardMs = 0;
   if (!g_hidReady && NetServices::g_bleInitialized) {
     initBleHid();
+  }
+  // Keep BLE HID advertising resilient if phone disconnected & BLE is enabled
+  if (g_hidReady && g_cfg.bleEnabled && !g_hidPhoneConnected && !NetServices::g_bleScanning) {
+    uint32_t now = millis();
+    if (now - lastAdvGuardMs >= 15000) {
+      lastAdvGuardMs = now;
+      BLE.startAdvertising();
+    }
   }
   if (!g_httpStarted && WiFi.status() == WL_CONNECTED) {
     startHttpBridgeIfReady();

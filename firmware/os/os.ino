@@ -70,7 +70,7 @@ static void lvglTouchReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
     UIShell::handleTouchGesture(lastPressed, lastX, lastY);
   }
 
-  data->state = lastPressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+  data->state = (lastPressed && !UIShell::isScreenOff()) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
   data->point.x = lastX;
   data->point.y = lastY;
 }
@@ -79,7 +79,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println(" NOTHING // METRO OS v1.8 (VSYNC · QR · HID)");
+  Serial.println(" NOTHING // METRO OS v2.0 (STABLE RELEASE)  ");
   Serial.println("=============================================");
 
   // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 16MHz + MicroSD)
@@ -133,6 +133,16 @@ void loop() {
   NetServices::pollWifi();
   YtmBridge::poll();
   UIShell::tick();
+
+  // In Screen-Off Standby: poll GT911 at ~40 Hz for instant Double-Tap to Wake
+  // while saving CPU/PSRAM power & heat (Wi-Fi/BLE/HTTP stay 100% live!)
+  if (UIShell::isScreenOff()) {
+    int16_t tx = 0, ty = 0;
+    bool pressed = BoardHAL::readTouch(tx, ty);
+    UIShell::handleTouchGesture(pressed, tx, ty);
+    vTaskDelay(pdMS_TO_TICKS(25));
+    return;
+  }
 
   uint32_t sleepMs = lv_timer_handler();
 
