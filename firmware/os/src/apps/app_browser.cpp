@@ -376,6 +376,7 @@ public:
     UIKit::styleFlatBox(nav, th.bg, th.border, 0);
     lv_obj_set_style_border_side(nav, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_pad_hor(nav, 8, 0);
+    lv_obj_set_style_pad_ver(nav, 0, 0);
     lv_obj_remove_flag(nav, LV_OBJ_FLAG_SCROLLABLE);
 
     auto makeNavBtn = [&](int x, int w, const char* txt, bool acc, lv_event_cb_t cb) -> lv_obj_t* {

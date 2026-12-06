@@ -23,13 +23,16 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION   = "2.2.0";
-static constexpr const char* GITHUB_MANIFEST   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
-static constexpr const char* GITHUB_DIRECT_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
+static constexpr const char* CURRENT_VERSION     = "2.2.2";
+static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
+static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
+static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
 
 inline SemaphoreHandle_t g_statusMutex = nullptr;
 inline volatile bool g_checking = false;
 inline volatile bool g_running = false;
+inline volatile bool g_suspendUi = false;
+inline volatile bool g_uiSuspendedAck = false;
 inline volatile bool g_updateAvailable = false;
 inline volatile int  g_progressPct = 0;
 inline volatile bool g_dirty = false;
@@ -37,7 +40,7 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.2.0 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.2.2 · Toca 'BUSCAR OTA'";
 
 inline void ensureMutex() {
   if (!g_statusMutex) g_statusMutex = xSemaphoreCreateMutex();
@@ -127,7 +130,7 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.2.0";
+  cfg.user_agent = "MetroSlashOS/2.2.2";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
@@ -210,6 +213,8 @@ static esp_err_t otaHttpEventHandler(esp_http_client_event_t* evt) {
     esp_tls_error_handle_t errH = (esp_tls_error_handle_t)evt->data;
     g_lastTlsEspErr = (int)errH->last_error;
     g_lastTlsStackErr = (int)errH->esp_tls_error_code;
+  } else if (evt->event_id == HTTP_EVENT_REDIRECT) {
+    ctx->contentLen = 0;
   } else if (evt->event_id == HTTP_EVENT_ON_HEADER) {
     if (strcasecmp(evt->header_key, "Content-Length") == 0 && evt->header_value) {
       ctx->contentLen = atoll(evt->header_value);
@@ -225,10 +230,8 @@ static esp_err_t otaHttpEventHandler(esp_http_client_event_t* evt) {
         ctx->failed = true;
         return ESP_FAIL;
       }
-      size_t otaSz = (ctx->contentLen > 0 && (size_t)ctx->contentLen <= ctx->target->size)
-                         ? (size_t)ctx->contentLen
-                         : OTA_SIZE_UNKNOWN;
-      if (esp_ota_begin(ctx->target, otaSz, &ctx->handle) != ESP_OK) {
+      // Sequential erase avoids 2.5s Flash lock & watchdog stalls during TCP streaming!
+      if (esp_ota_begin(ctx->target, OTA_WITH_SEQUENTIAL_WRITES, &ctx->handle) != ESP_OK) {
         Serial.println("[OTA] esp_ota_begin failed");
         ctx->failed = true;
         return ESP_FAIL;
@@ -278,17 +281,27 @@ inline void otaTask(void* param) {
   ensureReasonableEpochForTls();
   setStatus("Instalando OTA en " + String(target->label) + " (pantalla se apaga ~25s)...", 10);
   vTaskDelay(pdMS_TO_TICKS(1400));
+
+  // Handshake with Core 1 (LVGL loopTask) so it stops flushing BEFORE RGB panel teardown!
+  g_uiSuspendedAck = false;
+  g_suspendUi = true;
+  uint32_t waitT0 = millis();
+  while (!g_uiSuspendedAck && (millis() - waitT0) < 1000) {
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
   BoardHAL::cleanShutdownDisplay();
+  Serial.printf("[OTA] Display safely suspended. Free SRAM=%u KB, target=%s\n",
+                (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), target->label);
 
   OtaStreamCtx ctx;
   ctx.target = target;
 
   esp_http_client_config_t cfg = {};
   cfg.url = url.c_str();
-  cfg.user_agent = "MetroSlashOS/2.2.0";
-  cfg.timeout_ms = 25000;
+  cfg.user_agent = "MetroSlashOS/2.2.2";
+  cfg.timeout_ms = 30000;
   cfg.buffer_size = 4096;
-  cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
+  cfg.buffer_size_tx = 2048; // Plenty of room for GitHub S3 signed 302 redirect URLs
   cfg.max_redirection_count = 6;
   cfg.crt_bundle_attach = esp_crt_bundle_attach;
   cfg.event_handler = otaHttpEventHandler;
@@ -326,8 +339,119 @@ inline void installLatest() {
   g_running = true;
   String targetUrl = g_latestUrl.length() > 8 ? g_latestUrl : String(GITHUB_DIRECT_BIN);
   String* arg = new String(targetUrl);
-  // Flash writes require internal SRAM stack; 10 KB is plenty once RGB DMA (25.6 KB) is released
-  xTaskCreatePinnedToCore(otaTask, "ota_wifi", 10240, arg, 1, nullptr, 0);
+  // Flash writes require internal SRAM stack; 8 KB is plenty once RGB DMA (32 KB) is released
+  xTaskCreatePinnedToCore(otaTask, "ota_wifi", 8192, arg, 1, nullptr, 0);
+}
+
+// ============================================================================
+// WI-FI RECOVERY (factory @ 0x010000) OTA UPDATER
+// Downloads metroslash_recovery.bin from GitHub Releases and writes cleanly to
+// the factory partition sector-by-sector (4 KB aligned) without touching OS!
+// ============================================================================
+struct RecOtaCtx {
+  const esp_partition_t* factory = nullptr;
+  size_t written = 0;
+  size_t erasedUpTo = 0;
+  bool started = false;
+  bool failed = false;
+};
+
+static esp_err_t recHttpEventHandler(esp_http_client_event_t* evt) {
+  RecOtaCtx* ctx = (RecOtaCtx*)evt->user_data;
+  if (!ctx || ctx->failed) return ESP_FAIL;
+  if (evt->event_id == HTTP_EVENT_ERROR && evt->data) {
+    esp_tls_error_handle_t errH = (esp_tls_error_handle_t)evt->data;
+    g_lastTlsEspErr = (int)errH->last_error;
+    g_lastTlsStackErr = (int)errH->esp_tls_error_code;
+  } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data && evt->data_len > 0) {
+    if (esp_http_client_get_status_code(evt->client) != 200) return ESP_OK;
+    const uint8_t* bytes = (const uint8_t*)evt->data;
+    if (!ctx->started) {
+      if (bytes[0] != 0xE9) {
+        Serial.printf("[REC-OTA] Invalid ESP32 magic: 0x%02X\n", bytes[0]);
+        ctx->failed = true;
+        return ESP_FAIL;
+      }
+      ctx->started = true;
+    }
+    if (ctx->written + evt->data_len > ctx->factory->size) {
+      Serial.println("[REC-OTA] Binary exceeds 2MB factory partition");
+      ctx->failed = true;
+      return ESP_FAIL;
+    }
+    while (ctx->erasedUpTo < ctx->written + evt->data_len) {
+      if (esp_partition_erase_range(ctx->factory, ctx->erasedUpTo, 4096) != ESP_OK) {
+        ctx->failed = true;
+        return ESP_FAIL;
+      }
+      ctx->erasedUpTo += 4096;
+    }
+    if (esp_partition_write(ctx->factory, ctx->written, bytes, evt->data_len) != ESP_OK) {
+      ctx->failed = true;
+      return ESP_FAIL;
+    }
+    ctx->written += evt->data_len;
+  }
+  return ESP_OK;
+}
+
+inline void recoveryOtaTask(void*) {
+  if (WiFi.status() != WL_CONNECTED) {
+    setStatus("Error: conecta Wi-Fi primero", 0);
+    g_running = false;
+    vTaskDelete(nullptr);
+    return;
+  }
+  const esp_partition_t* fac = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, nullptr);
+  if (!fac) {
+    setStatus("Error: partición factory no encontrada", 0);
+    g_running = false;
+    vTaskDelete(nullptr);
+    return;
+  }
+  NetServices::stopBleScan();
+  ensureReasonableEpochForTls();
+  setStatus("Actualizando RECOVERY (factory) desde GitHub (~12s)...", 10);
+  vTaskDelay(pdMS_TO_TICKS(1400));
+
+  g_uiSuspendedAck = false;
+  g_suspendUi = true;
+  uint32_t waitT0 = millis();
+  while (!g_uiSuspendedAck && (millis() - waitT0) < 1000) vTaskDelay(pdMS_TO_TICKS(10));
+  BoardHAL::cleanShutdownDisplay();
+
+  RecOtaCtx ctx;
+  ctx.factory = fac;
+  esp_http_client_config_t cfg = {};
+  cfg.url = GITHUB_RECOVERY_BIN;
+  cfg.user_agent = "MetroSlashOS/2.2.2";
+  cfg.timeout_ms = 30000;
+  cfg.buffer_size = 4096;
+  cfg.buffer_size_tx = 2048;
+  cfg.max_redirection_count = 6;
+  cfg.crt_bundle_attach = esp_crt_bundle_attach;
+  cfg.event_handler = recHttpEventHandler;
+  cfg.user_data = &ctx;
+
+  esp_http_client_handle_t client = esp_http_client_init(&cfg);
+  esp_err_t err = ESP_FAIL;
+  int statusCode = 0;
+  if (client) {
+    err = esp_http_client_perform(client);
+    statusCode = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+  }
+  Serial.printf("[REC-OTA] Done: err=0x%X HTTP=%d written=%u failed=%d. Rebooting...\n",
+                (unsigned)err, statusCode, (unsigned)ctx.written, (int)ctx.failed);
+  Serial.flush();
+  vTaskDelay(pdMS_TO_TICKS(250));
+  esp_restart();
+}
+
+inline void installRecoveryLatest() {
+  if (g_running || g_checking) return;
+  g_running = true;
+  xTaskCreatePinnedToCore(recoveryOtaTask, "rec_ota", 8192, nullptr, 1, nullptr, 0);
 }
 
 } // namespace OtaUpdater

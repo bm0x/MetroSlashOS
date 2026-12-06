@@ -3,7 +3,7 @@
 Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3-Touch-LCD-7** (800×480 RGB565, táctil capacitivo GT911, expansor I²C CH422G/CH32V003, 16 MB Flash, 8 MB Octal PSRAM a 80 MHz, MicroSD con Hot-Plug), fusionando la claridad tipográfica de **NothingOS** (`Doto`, `Space Grotesk`, `Space Mono`) con el lenguaje visual y modular de **Metro UI**.
 
 > **Repositorio oficial:** `https://github.com/bm0x/MetroSlashOS`  
-> **Última versión:** `v2.2.0` + `Recovery v2.2` *(MetroNet v2.0 Híbrido: HTML+CSS+Micro-JS nativo compatible con Astro + Modo PRO Chromium remoto sin cables)*
+> **Última versión:** `v2.2.2` + `Recovery v2.3` *(30/35/40 Hz configurables + 3 animaciones C + Dual-OTA Wi-Fi para OS y Recovery + MetroNet v2.0 Híbrido + Dashboard `/dev`)*
 
 ---
 

@@ -237,6 +237,12 @@ inline String executeCommand(const String& cmdRaw) {
   } else if (cmd == "OTA_CHECK") {
     OtaUpdater::checkForUpdate();
     return "OK:OTA_CHECK_STARTED";
+  } else if (cmd == "OTA_INSTALL") {
+    OtaUpdater::installLatest();
+    return "OK:OTA_INSTALL_STARTED";
+  } else if (cmd == "OTA_RECOVERY") {
+    OtaUpdater::installRecoveryLatest();
+    return "OK:OTA_RECOVERY_STARTED";
   } else if (cmd == "REBOOT") {
     UIKit::systemReboot();
     return "OK:REBOOT";

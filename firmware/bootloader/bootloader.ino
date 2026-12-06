@@ -721,11 +721,11 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
 
   // Header strip
   drawText(24, 16, "METROSLASHOS", 3, COL_TEXT, true);
-  drawText(278, 16, "RECOVERY V2.2", 3, COL_ACCENT, true);
+  drawText(278, 16, "RECOVERY V2.3", 3, COL_ACCENT, true);
   fillRect(764, 22, 12, 12, COL_ACCENT);
 
   char sub[96];
-  snprintf(sub, sizeof(sub), "ESP32-S3 240MHZ  |  PSRAM:%uMB  |  SD:%s  |  OTA0:%s  |  OTA1:%s",
+  snprintf(sub, sizeof(sub), "ESP32-S3 240MHZ  |  PSRAM:%uMB  |  SD:%s  |  OTA0:%s  |  OTA1:%s  |  OTA-READY",
            (unsigned)(ESP.getPsramSize() / (1024 * 1024)),
            BoardHAL::g_state.sd_ok ? "OK" : "NO",
            hasValidApp(ota0) ? "OK" : "--",

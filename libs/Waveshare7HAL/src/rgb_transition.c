@@ -171,6 +171,54 @@ void rgb_transition_play(rgb_antitear_t* at,
         uint16_t* eRow = dst + (curY - 1) * w;
         for (int x = 0; x < w; x++) eRow[x] = accent_rgb565;
       }
+    } else if (type == RGB_TRANS_WIPE_CURTAIN) {
+      // Smooth center-out split curtain revealing NEW screen with crisp dual red beams
+      int halfOpen = (int)((p * (w / 2)) >> 10);
+      int xL = (w / 2) - halfOpen;
+      int xR = (w / 2) + halfOpen;
+      if (xL < 0) xL = 0;
+      if (xR > w) xR = w;
+      int midW = xR - xL;
+      for (int y = top_static_rows; y < h; y++) {
+        uint16_t* dRow = dst + y * w;
+        const uint16_t* oRow = s_snapOld + y * w;
+        const uint16_t* nRow = s_snapNew + y * w;
+        if (xL > 0) memcpy(dRow, oRow, (size_t)xL * sizeof(uint16_t));
+        if (midW > 0) memcpy(dRow + xL, nRow + xL, (size_t)midW * sizeof(uint16_t));
+        if (xR < w) memcpy(dRow + xR, oRow + xR, (size_t)(w - xR) * sizeof(uint16_t));
+        if (xL > 0 && xL < w) dRow[xL] = accent_rgb565;
+        if (xR > 0 && xR < w) dRow[xR - 1] = accent_rgb565;
+      }
+    } else if (type == RGB_TRANS_ZOOM_POP) {
+      // Sleek centered expanding box-zoom reveal with Nothing Red frame
+      int halfW = (int)((p * (w / 2)) >> 10);
+      int halfH = (int)((p * (content_h / 2)) >> 10);
+      int cy = top_static_rows + content_h / 2;
+      int x0 = (w / 2) - halfW, x1 = (w / 2) + halfW;
+      int y0 = cy - halfH, y1 = cy + halfH;
+      if (x0 < 0) x0 = 0;
+      if (x1 > w) x1 = w;
+      if (y0 < top_static_rows) y0 = top_static_rows;
+      if (y1 > h) y1 = h;
+      int boxW = x1 - x0;
+      for (int y = top_static_rows; y < h; y++) {
+        uint16_t* dRow = dst + y * w;
+        const uint16_t* oRow = s_snapOld + y * w;
+        const uint16_t* nRow = s_snapNew + y * w;
+        if (y < y0 || y >= y1) {
+          memcpy(dRow, oRow, (size_t)w * sizeof(uint16_t));
+        } else {
+          if (x0 > 0) memcpy(dRow, oRow, (size_t)x0 * sizeof(uint16_t));
+          if (y == y0 || y == y1 - 1) {
+            for (int x = x0; x < x1; x++) dRow[x] = accent_rgb565;
+          } else {
+            if (boxW > 0) memcpy(dRow + x0, nRow + x0, (size_t)boxW * sizeof(uint16_t));
+            if (x0 < x1) dRow[x0] = accent_rgb565;
+            if (x1 > x0) dRow[x1 - 1] = accent_rgb565;
+          }
+          if (x1 < w) memcpy(dRow + x1, oRow + x1, (size_t)(w - x1) * sizeof(uint16_t));
+        }
+      }
     }
 
     rgb_antitear_mark_dirty(at, top_static_rows, h - 1);

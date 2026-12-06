@@ -622,19 +622,65 @@ class SettingsApp : public IApp {
         UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::APP_CONFIG);
       });
 
+      // Display Refresh Rate (30 / 35 / 40 HZ) & Hardware Animation Style
+      lv_obj_t* rowDisp = lv_obj_create(pane);
+      lv_obj_set_size(rowDisp, 540, 48);
+      UIKit::styleFlatBox(rowDisp, th.surface, th.border, 2);
+      lv_obj_set_style_pad_hor(rowDisp, 12, 0);
+      lv_obj_remove_flag(rowDisp, LV_OBJ_FLAG_SCROLLABLE);
+
+      lv_obj_t* ldp = lv_label_create(rowDisp);
+      lv_label_set_text(ldp, "PANTALLA Y ANIMACIONES C");
+      lv_obj_set_style_text_font(ldp, &font_sm_14, 0);
+      lv_obj_set_style_text_color(ldp, UIKit::C(th.text), 0);
+      lv_obj_align(ldp, LV_ALIGN_LEFT_MID, 0, 0);
+
+      lv_obj_t* hzBtn = lv_btn_create(rowDisp);
+      lv_obj_set_size(hzBtn, 108, 32);
+      lv_obj_align(hzBtn, LV_ALIGN_RIGHT_MID, -138, 0);
+      UIKit::styleFlatBox(hzBtn, th.surface2, th.accent, 2);
+      lv_obj_t* hzl = lv_label_create(hzBtn);
+      const char* hzTxt = (g_cfg.displayMhz == 16) ? "40 HZ (16M)" : ((g_cfg.displayMhz == 14) ? "35 HZ (14M)" : "30 HZ (12M)");
+      lv_label_set_text(hzl, hzTxt);
+      lv_obj_set_style_text_font(hzl, &font_sm_12, 0);
+      lv_obj_set_style_text_color(hzl, UIKit::C(th.text), 0);
+      lv_obj_center(hzl);
+      lv_obj_add_event_cb(hzBtn, [](lv_event_t*) {
+        g_cfg.displayMhz = (g_cfg.displayMhz == 12) ? 14 : ((g_cfg.displayMhz == 14) ? 16 : 12);
+        g_cfg.save();
+        UIKit::showToast("REINICIA PARA APLICAR NUEVA FRECUENCIA HZ");
+        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::APP_CONFIG);
+      }, LV_EVENT_CLICKED, nullptr);
+
+      lv_obj_t* anBtn = lv_btn_create(rowDisp);
+      lv_obj_set_size(anBtn, 130, 32);
+      lv_obj_align(anBtn, LV_ALIGN_RIGHT_MID, 0, 0);
+      UIKit::styleFlatBox(anBtn, th.accent, th.accent, 2);
+      lv_obj_t* anl = lv_label_create(anBtn);
+      const char* anNames[] = {"ANIM: PUSH", "ANIM: CORTINA", "ANIM: ZOOM", "ANIM: OFF"};
+      lv_label_set_text(anl, anNames[g_cfg.animStyle <= 3 ? g_cfg.animStyle : 0]);
+      lv_obj_set_style_text_font(anl, &font_sm_12, 0);
+      lv_obj_set_style_text_color(anl, UIKit::C(0xFFFFFF), 0);
+      lv_obj_center(anl);
+      lv_obj_add_event_cb(anBtn, [](lv_event_t*) {
+        g_cfg.animStyle = (g_cfg.animStyle + 1) % 4;
+        g_cfg.save();
+        UIShell::navigateTo(UIShell::Page::SETTINGS, UIShell::SettingsTab::APP_CONFIG);
+      }, LV_EVENT_CLICKED, nullptr);
+
     } else {
       // =====================================================================
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "METROSLASHOS v2.2.0");
+      lv_label_set_text(h, "METROSLASHOS v2.2.2");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
       const esp_partition_t* running = esp_ota_get_running_partition();
       char info[420];
       snprintf(info, sizeof(info),
-        "OS    : METROSLASHOS v2.2.0 (%lu HZ · DUAL-FB VSYNC)\n"
+        "OS    : METROSLASHOS v2.2.2 (%lu HZ · DUAL-FB VSYNC)\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB)\n"
         "REPO  : github.com/bm0x/MetroSlashOS · IP %s",
@@ -714,12 +760,16 @@ class SettingsApp : public IApp {
       lv_obj_set_style_pad_column(otaRow, 10, 0);
       lv_obj_remove_flag(otaRow, LV_OBJ_FLAG_SCROLLABLE);
 
-      makeSmallBtn(otaRow, 266, "BUSCAR ACTUALIZACIÓN (GITHUB)", false, [](lv_event_t*) {
+      makeSmallBtn(otaRow, 178, "BUSCAR OTA (GITHUB)", false, [](lv_event_t*) {
         OtaUpdater::checkForUpdate();
       });
 
-      makeSmallBtn(otaRow, 266, "DESCARGAR E INSTALAR OTA", true, [](lv_event_t*) {
+      makeSmallBtn(otaRow, 178, "INSTALAR OS OTA", true, [](lv_event_t*) {
         OtaUpdater::installLatest();
+      });
+
+      makeSmallBtn(otaRow, 168, "RECOVERY OTA", false, [](lv_event_t*) {
+        OtaUpdater::installRecoveryLatest();
       });
 
       m_otaStatusLbl = lv_label_create(pane);

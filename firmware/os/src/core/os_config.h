@@ -25,6 +25,10 @@ struct OSConfig {
   bool homeShowNotifs = true;
   bool homeShowGlance = true;
 
+  // Display Refresh Rate & Hardware Transition Animations (v2.2.2)
+  uint8_t displayMhz = 14; // 12 (~30Hz), 14 (~35Hz), 16 (~40Hz)
+  uint8_t animStyle  = 0;  // 0=PUSH, 1=CORTINA, 2=ZOOM, 3=OFF
+
   // Time
   int8_t tzOffsetHours = -3;
   bool format24h = true;
@@ -58,6 +62,10 @@ struct OSConfig {
     homeShowMedia     = p.getBool("h_med", true);
     homeShowNotifs    = p.getBool("h_ntf", true);
     homeShowGlance    = p.getBool("h_gln", true);
+    displayMhz        = p.getUChar("d_mhz", 14);
+    if (displayMhz != 12 && displayMhz != 14 && displayMhz != 16) displayMhz = 14;
+    animStyle         = p.getUChar("d_anim", 0);
+    if (animStyle > 3) animStyle = 0;
     tzOffsetHours     = p.getChar("tz", -3);
     format24h         = p.getBool("f24h", true);
     ytmCompanionUrl   = p.getString("ytm_url", "http://192.168.1.100:8090");
@@ -105,6 +113,8 @@ struct OSConfig {
     putBoolDiff("h_med", homeShowMedia);
     putBoolDiff("h_ntf", homeShowNotifs);
     putBoolDiff("h_gln", homeShowGlance);
+    putUCharDiff("d_mhz", displayMhz);
+    putUCharDiff("d_anim", animStyle);
     putCharDiff("tz", tzOffsetHours);
     putBoolDiff("f24h", format24h);
     putStrDiff("ytm_url", ytmCompanionUrl);

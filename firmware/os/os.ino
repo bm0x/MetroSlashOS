@@ -79,17 +79,21 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.2.0 (METRONET HÍBRIDO)    ");
+  Serial.println("  METROSLASHOS v2.2.2 (35HZ · OTA RECOVERY) ");
   Serial.println("=============================================");
 
-  // 1. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC @ 12MHz + MicroSD)
+  // 1. Load NVS config early so Display PCLK (12/14/16 MHz -> 30/35/40 Hz) applies at boot!
+  g_cfg.load();
+  uint32_t pclkHz = (uint32_t)g_cfg.displayMhz * 1000000UL;
+  if (pclkHz < 12000000UL || pclkHz > 16000000UL) pclkHz = 14000000UL;
+
+  // 2. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Dual-FB VSYNC + MicroSD)
   BoardHAL::initExpanderAndTouch();
-  BoardHAL::initRGBDisplay(2, 12000000);
+  BoardHAL::initRGBDisplay(2, pclkHz);
   BoardHAL::initSDCard();
   BoardHAL::startSDHotplugMonitor();
 
-  // 2. Load persistent OS configuration (NVS), PIM (Calendar/Notes), & Web bookmarks
-  g_cfg.load();
+  // 3. Load PIM (Calendar/Notes), Web bookmarks & Theme Engine
   PIMStorage::load();
   WebEngine::loadBookmarks();
   ThemeEngine::set(g_cfg.themeId);
@@ -129,6 +133,13 @@ void setup() {
 void loop() {
   static uint32_t lastFpsSample = 0;
   static uint32_t lastFrameCount = 0;
+
+  // Safe Core-1 suspend handshake during Wi-Fi Dual-OTA Flash writes (prevents RGB teardown crash!)
+  if (OtaUpdater::g_suspendUi) {
+    OtaUpdater::g_uiSuspendedAck = true;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    return;
+  }
 
   NetServices::pollWifi();
   YtmBridge::poll();

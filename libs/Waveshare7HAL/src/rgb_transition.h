@@ -13,7 +13,9 @@ typedef enum {
   RGB_TRANS_POP_RIGHT,       // Current app slides out to right, previous/Home slides in from left (iOS Back)
   RGB_TRANS_HOME_UP,         // Current app slides up & away, revealing Home underneath (iOS Home Swipe)
   RGB_TRANS_DRAWER_DOWN,     // Action Drawer pulls down from top bar over live app
-  RGB_TRANS_DRAWER_UP        // Action Drawer retracts upward revealing live app underneath
+  RGB_TRANS_DRAWER_UP,       // Action Drawer retracts upward revealing live app underneath
+  RGB_TRANS_WIPE_CURTAIN,    // Center split curtain reveal with Nothing Red accent edge
+  RGB_TRANS_ZOOM_POP         // Expanding box-zoom reveal of incoming app
 } rgb_trans_type_t;
 
 /**
