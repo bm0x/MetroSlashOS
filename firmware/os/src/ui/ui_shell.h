@@ -1,0 +1,31 @@
+#pragma once
+#include <Arduino.h>
+#include <lvgl.h>
+
+namespace UIShell {
+
+enum class Page : uint8_t {
+  BOOT = 0,
+  START_TILES,
+  APP_LIST,
+  SETTINGS,
+  YOUTUBE_MUSIC,
+  WEB_BROWSER,
+  CALENDAR_EVENTS,
+  NOTES
+};
+
+enum class SettingsTab : uint8_t {
+  WIFI = 0,
+  BLUETOOTH,
+  THEMES,
+  APP_CONFIG,
+  SYSTEM_SD
+};
+
+void init();
+void tick(); // Called periodically from LVGL task / loop
+void navigateTo(Page page, SettingsTab tab = SettingsTab::WIFI);
+void applyThemeAndRefresh();
+
+} // namespace UIShell

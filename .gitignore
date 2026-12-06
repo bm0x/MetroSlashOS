@@ -1,0 +1,15 @@
+# Local self-contained toolchain & build outputs
+.tools/
+build/
+
+# Auto-synced partition files (source of truth is config/partitions_16mb.csv)
+firmware/bootloader/partitions.csv
+firmware/os/partitions.csv
+
+# Generated SD binary artifact (recreated by scripts/build.ps1)
+sdcard/os/*.bin
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+*.log

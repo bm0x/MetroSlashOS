@@ -1,0 +1,5 @@
+{
+  "note": "Edita accent y bg en formato HEX (sin #) para personalizar el tema Nothing Metro desde la MicroSD. Borra o deja en 000000 para usar el valor por defecto.",
+  "accent": "D71921",
+  "bg": "000000"
+}
