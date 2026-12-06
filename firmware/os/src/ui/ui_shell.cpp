@@ -1146,7 +1146,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "METROSLASHOS v2.5.2  ·  TRIPLE-FB 45HZ · OTA CONSOLE");
+  lv_label_set_text(topTag, "METROSLASHOS v2.6.0  ·  AISLAMIENTO CORE1/CORE0 · TRIPLE-FB");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
@@ -1179,7 +1179,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO METROSLASHOS v2.5.2...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO METROSLASHOS v2.6.0...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, UIKit::C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -1324,8 +1324,8 @@ void tick() {
         if (s_bootProgress < 25)      lv_label_set_text(s_bootStepLbl, "HAL // COMPOSITOR C 39.5 FPS · DUAL-FB VSYNC");
         else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 + NVS WEAR-GUARD" : "STORAGE // CMD0 HOT-PLUG + NVS WEAR-GUARD");
         else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "PWR // LOCK SCREEN · DOBLE TOQUE GT911 · OTA");
-        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "BRIDGE // BLE HID · GATT 0xFFF0 · QR YTM");
-        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.5.2");
+        else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "CORE0 // WI-FI + BLE + NVS AISLADOS DE CORE1");
+        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.6.0");
       }
       if (s_bootProgress >= 100) {
         s_bootFinished = true;

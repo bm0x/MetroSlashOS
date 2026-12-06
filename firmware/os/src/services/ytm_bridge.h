@@ -327,8 +327,7 @@ inline void startHttpBridgeIfReady() {
 
   g_http.on("/api/lock", HTTP_GET, []() {
     String mode = g_http.arg("mode");
-    if (mode == "wake") UIShell::wakeToLockScreen();
-    else                UIShell::lockScreen(true);
+    DevBridge::enqueueUiCommand(mode == "wake" ? "WAKE" : "LOCK");
     g_http.send(200, "application/json", "{\"ok\":true}");
   });
 
@@ -350,8 +349,23 @@ inline void startHttpBridgeIfReady() {
 
   g_http.on("/api/dev", HTTP_GET, []() {
     String cmd = g_http.arg("cmd");
-    String res = DevBridge::executeCommand(cmd);
-    g_http.send(200, "text/plain", res);
+    cmd.trim();
+    if (cmd == "STAT") {
+      g_http.send(200, "text/plain", DevBridge::buildTelemetryJson());
+    } else if (cmd == "OTA_CHECK") {
+      OtaUpdater::checkForUpdate();
+      g_http.send(200, "text/plain", "OK:OTA_CHECK_STARTED");
+    } else if (cmd == "OTA_INSTALL") {
+      OtaUpdater::installLatest();
+      g_http.send(200, "text/plain", "OK:OTA_INSTALL_STARTED");
+    } else if (cmd == "OTA_RECOVERY") {
+      OtaUpdater::installRecoveryLatest();
+      g_http.send(200, "text/plain", "OK:OTA_RECOVERY_STARTED");
+    } else {
+      // Strictly cross-core isolated: enqueue UI commands from Core 0 HTTP -> Core 1 LVGL!
+      DevBridge::enqueueUiCommand(cmd);
+      g_http.send(200, "text/plain", "OK:QUEUED:" + cmd);
+    }
   });
 
   g_http.begin();

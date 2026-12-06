@@ -416,11 +416,13 @@ static inline uint16_t themeAccent565() {
 void systemReboot() {
   // Play pure-C Boot Shutdown curtain -> pure black -> backlight off -> RGB teardown!
   BoardHAL::cleanShutdownDisplay(true, themeAccent565());
+  g_cfg.flushNowIfDirty();
   esp_restart();
 }
 
 void systemPowerOff() {
   BoardHAL::cleanShutdownDisplay(true, themeAccent565());
+  g_cfg.flushNowIfDirty();
   delay(80);
   esp_deep_sleep_start();
 }
@@ -429,6 +431,7 @@ void rebootToRecovery() {
   // CRITICAL: Run Boot Shutdown & stop RGB DMA FIRST so NVS/OTA Flash writes
   // NEVER cause SPI1 bus-stall graphical glitches on screen!
   BoardHAL::cleanShutdownDisplay(true, themeAccent565());
+  g_cfg.flushNowIfDirty();
 
   Preferences prefs;
   prefs.begin("bootcfg", false);

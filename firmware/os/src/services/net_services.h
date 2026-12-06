@@ -39,10 +39,19 @@ namespace NetServices {
 
 inline SemaphoreHandle_t g_mutex = nullptr;
 
-// Wi-Fi state
+// Wi-Fi state (Level-2 Core-0 Radio Isolation Domain)
 inline bool g_wifiEnabled = true;
 inline bool g_wifiScanning = false;
 inline bool g_wifiConnecting = false;
+inline volatile bool g_wifiScanCalmHeld = false;
+inline volatile bool g_bleScanCalmHeld  = false;
+inline volatile bool g_reqWifiScan      = false;
+inline volatile bool g_reqWifiConnect   = false;
+inline volatile int8_t g_reqWifiToggle  = -1; // -1=none, 0=off, 1=on
+inline volatile bool g_reqBleScan       = false;
+inline volatile bool g_reqBleScanClear  = false;
+inline String g_reqWifiSsid = "";
+inline String g_reqWifiPass = "";
 inline String g_wifiStatusText = "Sin conexión";
 inline std::vector<WifiNetInfo> g_wifiList;
 inline bool g_wifiListDirty = false;
@@ -189,30 +198,64 @@ inline void init() {
   }
 }
 
+inline void stopBleScan();
+
 inline void startWifiScan() {
   if (!g_wifiEnabled || g_wifiScanning) return;
-  g_wifiScanning = true;
-  WiFi.scanDelete();
-  WiFi.scanNetworks(true, false);
+  // Core-1 safe: enqueue to Core-0 Radio Worker so Core 1 NEVER executes Wi-Fi driver calls!
+  g_reqWifiScan = true;
 }
 
 inline void connectWifi(const String& ssid, const String& pass) {
   g_cfg.wifiSsid = ssid;
   g_cfg.wifiPass = pass;
-  g_cfg.save();
+  g_cfg.save(); // Deferred Core-0 NVS save (0ms on Core 1!)
 
+  if (g_mutex && xSemaphoreTake(g_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    g_reqWifiSsid = ssid;
+    g_reqWifiPass = pass;
+    g_reqWifiConnect = true;
+    xSemaphoreGive(g_mutex);
+  }
   g_wifiEnabled = true;
   g_wifiConnecting = true;
   g_wifiStatusText = "Conectando a " + ssid + "...";
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect(false);
-  delay(30);
-  WiFi.begin(ssid.c_str(), pass.c_str());
 }
 
 inline void setWifiEnabled(bool en) {
   g_wifiEnabled = en;
+  g_reqWifiToggle = en ? 1 : 0;
+  g_wifiStatusText = en ? "Activando Wi-Fi..." : "Desactivando Wi-Fi...";
+}
+
+inline void executeWifiScanCore0() {
+  if (!g_wifiEnabled || g_wifiScanning) return;
+  // Level-2 Radio Coexistence: never scan Wi-Fi & BLE simultaneously on shared 2.4 GHz radio!
+  stopBleScan();
+  if (!g_wifiScanCalmHeld) {
+    sys_iso_acquire_bus_calm();
+    g_wifiScanCalmHeld = true;
+  }
+  g_wifiScanning = true;
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true, false);
+}
+
+inline void executeWifiConnectCore0(const String& ssid, const String& pass) {
+  stopBleScan();
+  sys_iso_acquire_bus_calm();
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false);
+  vTaskDelay(pdMS_TO_TICKS(30));
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  vTaskDelay(pdMS_TO_TICKS(120));
+  sys_iso_release_bus_calm();
+}
+
+inline void executeWifiToggleCore0(bool en) {
+  sys_iso_acquire_bus_calm();
   if (!en) {
+    if (g_wifiScanCalmHeld) { g_wifiScanCalmHeld = false; sys_iso_release_bus_calm(); }
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     g_wifiConnecting = false;
@@ -227,16 +270,44 @@ inline void setWifiEnabled(bool en) {
       g_wifiStatusText = "Reconectando...";
     }
   }
+  sys_iso_release_bus_calm();
 }
 
 inline void syncNtpTime() {
   configTime((long)g_cfg.tzOffsetHours * 3600L, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
 }
 
+inline void executeBleScanCore0(bool clearExisting);
+
 inline void pollWifi() {
+  // Process queued Core-1 -> Core-0 radio commands strictly inside Core 0!
+  if (g_reqWifiToggle >= 0) {
+    bool en = (g_reqWifiToggle == 1);
+    g_reqWifiToggle = -1;
+    executeWifiToggleCore0(en);
+  }
+  if (g_reqWifiConnect) {
+    String ss, pw;
+    if (g_mutex && xSemaphoreTake(g_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+      ss = g_reqWifiSsid; pw = g_reqWifiPass; g_reqWifiConnect = false;
+      xSemaphoreGive(g_mutex);
+    }
+    if (ss.length() > 0) executeWifiConnectCore0(ss, pw);
+  }
+  if (g_reqWifiScan) {
+    g_reqWifiScan = false;
+    executeWifiScanCore0();
+  }
+  if (g_reqBleScan && !g_wifiScanning) {
+    bool clr = g_reqBleScanClear;
+    g_reqBleScan = false;
+    g_reqBleScanClear = false;
+    executeBleScanCore0(clr);
+  }
+
   static uint32_t lastPoll = 0;
   uint32_t now = millis();
-  if (now - lastPoll < 250) return; // Rate-limited to 4 Hz so Core 1 stays 100% free for LVGL
+  if (now - lastPoll < 200) return;
   lastPoll = now;
 
   if (g_bleConnected && (!g_bleClient || !g_bleClient.isConnected())) {
@@ -278,8 +349,16 @@ inline void pollWifi() {
       }
       WiFi.scanDelete();
       g_wifiScanning = false;
+      if (g_wifiScanCalmHeld) {
+        g_wifiScanCalmHeld = false;
+        sys_iso_release_bus_calm();
+      }
     } else if (n == WIFI_SCAN_FAILED) {
       g_wifiScanning = false;
+      if (g_wifiScanCalmHeld) {
+        g_wifiScanCalmHeld = false;
+        sys_iso_release_bus_calm();
+      }
     }
   }
 
@@ -328,13 +407,26 @@ inline void stopBleScan() {
     scan.stop();
   }
   g_bleScanning = false;
+  if (g_bleScanCalmHeld) {
+    g_bleScanCalmHeld = false;
+    sys_iso_release_bus_calm();
+  }
 }
 
 inline void startBleScan(bool clearExisting = false) {
   if (!g_cfg.bleEnabled || g_bleConnecting) return;
+  // Core-1 safe: enqueue BLE scan strictly onto Core-0 Radio Worker!
+  g_reqBleScanClear = clearExisting;
+  g_reqBleScan = true;
+}
+
+inline void executeBleScanCore0(bool clearExisting) {
+  if (!g_cfg.bleEnabled || g_bleConnecting || g_wifiScanning) return;
   if (!g_bleInitialized) {
+    sys_iso_acquire_bus_calm();
     BLE.begin("MetroSlashOS-S3");
     g_bleInitialized = true;
+    sys_iso_release_bus_calm();
   }
 
   BLEScan scan = BLE.getScan();
@@ -342,7 +434,6 @@ inline void startBleScan(bool clearExisting = false) {
   if (scan.isScanning()) scan.stop();
 
   if (clearExisting && xSemaphoreTake(g_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-    // Keep currently connected device if any
     std::vector<BleDevInfo> kept;
     for (const auto& d : g_bleList) {
       if (g_bleConnected && d.mac == g_bleConnectedMac) kept.push_back(d);
@@ -350,6 +441,11 @@ inline void startBleScan(bool clearExisting = false) {
     g_bleList = kept;
     g_bleListDirty = true;
     xSemaphoreGive(g_mutex);
+  }
+
+  if (!g_bleScanCalmHeld) {
+    sys_iso_acquire_bus_calm();
+    g_bleScanCalmHeld = true;
   }
 
   // Active Scan + FilterDuplicates=FALSE guarantees SCAN_RSP packets with real names arrive!
@@ -361,10 +457,14 @@ inline void startBleScan(bool clearExisting = false) {
   scan.onComplete([](BLEScan::Results&) {
     g_bleScanning = false;
     g_bleListDirty = true;
+    if (g_bleScanCalmHeld) {
+      g_bleScanCalmHeld = false;
+      sys_iso_release_bus_calm();
+    }
   });
 
   g_bleScanning = true;
-  g_bleStatusNote = "Escaneando nombres BLE en vivo...";
+  g_bleStatusNote = "Escaneando BLE aislado en Core 0...";
   g_lastBleUiPushMs = 0;
   scan.start(10000, false); // Non-blocking 10-second live discovery wave!
   g_bleListDirty = true;

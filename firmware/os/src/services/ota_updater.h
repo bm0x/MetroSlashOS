@@ -24,7 +24,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "2.5.2";
+static constexpr const char* CURRENT_VERSION     = "2.6.0";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -41,7 +41,7 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.5.2 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.6.0 · Toca 'BUSCAR OTA'";
 
 // Full-Screen Recovery-Style OTA Progress Console State (v2.5.2)
 inline volatile bool   g_consoleVisible  = false;
@@ -381,6 +381,8 @@ inline void otaTask(void* param) {
   cfg.event_handler = otaStageHttpHandler;
   cfg.user_data = &ctx;
 
+  // Shield Octal PSRAM bus during HTTPS download so Full-Screen OTA Console has 0 glitches!
+  sys_iso_acquire_bus_calm();
   esp_http_client_handle_t client = esp_http_client_init(&cfg);
   esp_err_t err = ESP_FAIL;
   int statusCode = 0;
@@ -389,6 +391,7 @@ inline void otaTask(void* param) {
     statusCode = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
   }
+  sys_iso_release_bus_calm();
 
   bool valid = (err == ESP_OK && statusCode == 200 && !ctx.failed &&
                 ctx.received >= 131072 && stageBuf[0] == 0xE9 &&
@@ -567,6 +570,8 @@ inline void recoveryOtaTask(void*) {
   cfg.event_handler = recHttpEventHandler;
   cfg.user_data = &ctx;
 
+  // Shield Octal PSRAM bus during HTTPS download so Full-Screen OTA Console has 0 glitches!
+  sys_iso_acquire_bus_calm();
   esp_http_client_handle_t client = esp_http_client_init(&cfg);
   esp_err_t err = ESP_FAIL;
   int statusCode = 0;
@@ -575,6 +580,7 @@ inline void recoveryOtaTask(void*) {
     statusCode = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
   }
+  sys_iso_release_bus_calm();
 
   bool valid = (err == ESP_OK && statusCode == 200 && !ctx.failed &&
                 ctx.received >= 131072 && stageBuf[0] == 0xE9 &&

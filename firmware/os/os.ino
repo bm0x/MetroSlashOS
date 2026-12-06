@@ -82,11 +82,31 @@ static void lvglTouchReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
   data->point.y = lastY;
 }
 
+// ============================================================================
+// LEVEL-2 & LEVEL-3 CORE-0 ISOLATED RADIO + STORAGE DOMAIN WORKER
+// Strictly pinned to Core 0 (Priority 1) so Core 1 stays 100% Visual & Touch!
+// ============================================================================
+static void core0RadioStorageTask(void*) {
+  // Initialize Wi-Fi + BLE 5.0 LE + BLE HID strictly inside Core 0!
+  NetServices::init();
+  YtmBridge::initBleHid();
+  Serial.println("[ISO-CORE0] Radio (Wi-Fi/BLE) + HTTP + Deferred NVS domain online on Core 0");
+
+  while (true) {
+    if (!OtaUpdater::g_suspendUi) {
+      NetServices::pollWifi();
+      YtmBridge::poll();
+      g_cfg.flushPendingSave();
+    }
+    vTaskDelay(pdMS_TO_TICKS(15));
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.5.2 (45FPS · OTA CONSOLE)  ");
+  Serial.println("  METROSLASHOS v2.6.0 (4-LEVEL ISOLATION C)  ");
   Serial.println("=============================================");
 
   // 1. Low-level C Boot Guard (RTC + NVS boot-loop detection BEFORE Display/LVGL init!)
@@ -103,7 +123,7 @@ void setup() {
     trialMhz = 0;
     g_cfg.displayMhz = 12;
     g_cfg.animStyle = 0;
-    g_cfg.save(false);
+    g_cfg.saveNow(false);
   }
   uint8_t activeMhz = (trialMhz != 0) ? trialMhz : g_cfg.displayMhz;
   uint32_t pclkHz = (uint32_t)activeMhz * 1000000UL;
@@ -160,11 +180,11 @@ void setup() {
   }
   lv_timer_handler();
 
-  // 5. Initialize Wi-Fi + BLE 5.0 LE services + BLE HID Media Remote
-  NetServices::init();
-  YtmBridge::initBleHid();
+  // 5. Strict Core-1 Visual Priority Elevation + Dedicated Core-0 Radio/Storage Domain!
+  sys_iso_pin_visual_core1();
+  xTaskCreatePinnedToCore(core0RadioStorageTask, "iso_core0", 6144, nullptr, 1, nullptr, 0);
 
-  Serial.printf("[OS] Ready! Free Internal SRAM: %u KB, Free PSRAM: %u KB\n",
+  Serial.printf("[OS] Ready! Core1=Visual(P4) Core0=RF/NVS(P1) | Free SRAM: %u KB, PSRAM: %u KB\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                 (unsigned)(ESP.getFreePsram() / 1024));
 
@@ -197,13 +217,12 @@ void loop() {
     return;
   }
 
-  // Keep Core 1 100% dedicated to silky LVGL rendering while finger/scroll/animation is active!
+  // Core 1 = 100% EXCLUSIVELY Visual + Touch (ZERO Wi-Fi, BLE, HTTP, or Flash calls!)
   bool uiBusy = ((int32_t)(millis() - BoardHAL::g_state.ui_busy_until_ms) < 0);
   if (!uiBusy) {
-    NetServices::pollWifi();
-    YtmBridge::poll();
     DevBridge::pollSerial();
   }
+  DevBridge::processPendingUiCommands();
   UIShell::tick();
 
   // In Screen-Off Standby: poll GT911 at ~40 Hz for instant Double-Tap to Wake

@@ -9,6 +9,7 @@
 #include "rgb_transition.h"
 #include "esp32s3_rom_boot.h"
 #include "boot_guard.h"
+#include "sys_isolator.h"
 
 // ============================================================================
 // Waveshare ESP32-S3-Touch-LCD-7 (800x480 ST7262 RGB565 + GT911 + CH422G)
@@ -322,6 +323,7 @@ inline bool initRGBDisplay(int num_fbs = 2, uint32_t pclk_hz = 16000000) {
   }
   delay(75); // Ensure >= 2 full pure-black VSYNC frames before backlight turns ON (zero boot flash!)
   setBacklight(true);
+  sys_iso_init(g_state.panel, cfg.timings.pclk_hz);
   Serial.printf("[HAL] RGB 800x480 initialized (num_fbs=%d, pclk=%lu Hz, bounce=%dL, antitear=%d, triple=%d)\n",
                 num_fbs, (unsigned long)cfg.timings.pclk_hz, bounceLines,
                 (int)g_state.antitear_ok, (int)g_state.antitear.triple_fb);
@@ -346,6 +348,7 @@ inline void cleanShutdownDisplay(bool playAnimation = true, uint16_t accentRgb56
   setBacklight(false);
   delay(130);
   // 3. Stop anti-tearing VSYNC handshake & RGB DMA panel cleanly before Flash/OTA/reset
+  sys_iso_detach_panel();
   if (g_state.antitear_ok) {
     rgb_antitear_deinit(&g_state.antitear);
     g_state.antitear_ok = false;

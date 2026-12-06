@@ -680,19 +680,23 @@ class SettingsApp : public IApp {
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "METROSLASHOS v2.5.2");
+      lv_label_set_text(h, "METROSLASHOS v2.6.0");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
       const esp_partition_t* running = esp_ota_get_running_partition();
-      char info[420];
+      sys_iso_stats_t iso = {};
+      sys_iso_get_stats(&iso);
+      char info[460];
       snprintf(info, sizeof(info),
-        "OS    : METROSLASHOS v2.5.2 (%lu HZ · %s-FB VSYNC)\n"
+        "OS    : METROSLASHOS v2.6.0 (%lu HZ · %s-FB VSYNC)\n"
+        "AISL. : CORE1 VISUAL (P4) · CORE0 WI-FI/BLE/NVS · CALM:%lu RESYNC:%lu\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
-        "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB)\n"
-        "REPO  : github.com/bm0x/MetroSlashOS · IP %s",
+        "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB) · IP %s",
         (unsigned long)g_osCurrentFps,
         BoardHAL::g_state.antitear.triple_fb ? "TRIPLE" : "DUAL",
+        (unsigned long)iso.calm_activations,
+        (unsigned long)iso.dma_resyncs,
         (unsigned long)ESP.getCpuFreqMHz(),
         (unsigned)(ESP.getFreePsram() / 1024),
         (unsigned)(ESP.getPsramSize() / 1024),

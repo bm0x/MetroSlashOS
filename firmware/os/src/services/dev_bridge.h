@@ -26,6 +26,16 @@ extern volatile uint32_t g_osCurrentFps;
 namespace DevBridge {
 
 inline String g_serialLine = "";
+inline SemaphoreHandle_t g_cmdMutex = nullptr;
+inline String g_pendingUiCmd = "";
+
+inline void enqueueUiCommand(const String& cmd) {
+  if (!g_cmdMutex) g_cmdMutex = xSemaphoreCreateMutex();
+  if (g_cmdMutex && xSemaphoreTake(g_cmdMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    g_pendingUiCmd = cmd;
+    xSemaphoreGive(g_cmdMutex);
+  }
+}
 
 // Builds a standard 66-byte Windows BMP header (16-bit RGB565 BI_BITFIELDS, top-down)
 inline void fillRgb565BmpHeader(uint8_t hdr[66], int32_t w, int32_t h) {
@@ -64,7 +74,9 @@ inline void fillRgb565BmpHeader(uint8_t hdr[66], int32_t w, int32_t h) {
 
 inline String buildTelemetryJson() {
   const esp_partition_t* running = esp_ota_get_running_partition();
-  char buf[512];
+  sys_iso_stats_t iso = {};
+  sys_iso_get_stats(&iso);
+  char buf[580];
   String otaEsc = OtaUpdater::getStatusText();
   otaEsc.replace("\"", "'");
   snprintf(buf, sizeof(buf),
@@ -72,7 +84,8 @@ inline String buildTelemetryJson() {
     "\"sram_free_kb\":%u,\"sram_max_kb\":%u,\"psram_free_kb\":%u,"
     "\"wifi\":%s,\"ip\":\"%s\",\"rssi\":%d,\"ntp\":%s,\"epoch\":%ld,"
     "\"ble\":%s,\"sd\":%s,\"sd_mb\":%llu,\"screen_off\":%s,"
-    "\"unread\":%d,\"tls_err\":%d,\"tls_stack\":%d,\"ota\":\"%s\"}",
+    "\"unread\":%d,\"tls_err\":%d,\"tls_stack\":%d,"
+    "\"iso_calm\":%lu,\"iso_resync\":%lu,\"iso_nvs\":%lu,\"ota\":\"%s\"}",
     OtaUpdater::CURRENT_VERSION,
     running ? running->label : "ota_0",
     (unsigned long)g_osCurrentFps,
@@ -92,6 +105,9 @@ inline String buildTelemetryJson() {
     NotifCenter::unreadCount(),
     OtaUpdater::g_lastTlsEspErr,
     OtaUpdater::g_lastTlsStackErr,
+    (unsigned long)iso.calm_activations,
+    (unsigned long)iso.dma_resyncs,
+    (unsigned long)iso.shielded_nvs_writes,
     otaEsc.c_str());
   return String(buf);
 }
@@ -251,6 +267,21 @@ inline String executeCommand(const String& cmdRaw) {
     return "OK:RECOVERY";
   }
   return "ERR:UNKNOWN_CMD";
+}
+
+inline void processPendingUiCommands() {
+  if (!g_cmdMutex) return;
+  String cmd = "";
+  if (xSemaphoreTake(g_cmdMutex, 0) == pdTRUE) {
+    if (g_pendingUiCmd.length() > 0) {
+      cmd = g_pendingUiCmd;
+      g_pendingUiCmd = "";
+    }
+    xSemaphoreGive(g_cmdMutex);
+  }
+  if (cmd.length() > 0) {
+    executeCommand(cmd);
+  }
 }
 
 inline void pollSerial() {

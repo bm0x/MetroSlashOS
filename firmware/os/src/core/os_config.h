@@ -47,6 +47,11 @@ struct OSConfig {
 
   String otaUrl = "";
 
+  // Level-3 Deferred Core-0 Storage Isolator state (ZERO Flash stalls on Core 1!)
+  mutable volatile bool     dirtySave     = false;
+  mutable volatile bool     dirtyMirrorSD = true;
+  mutable volatile uint32_t dirtySaveAtMs = 0;
+
   void load() {
     Preferences p;
     p.begin("nmetro", true);
@@ -125,9 +130,9 @@ struct OSConfig {
     f.close();
   }
 
-  // Smart Flash/NVS Wear-Leveling Save: writes ONLY modified keys so SPI1 Flash
-  // isn't erased unnecessarily (protects Flash endurance & avoids PSRAM bus stalls!).
-  void save(bool mirrorSD = true) const {
+  // Level-3 Isolated Storage Commit: shields RGB DMA with Bus-Calm + VSYNC resync!
+  void saveNow(bool mirrorSD = true) const {
+    sys_iso_flash_begin();
     Preferences p;
     p.begin("nmetro", false);
     auto putStrDiff = [&](const char* k, const String& v) {
@@ -172,7 +177,36 @@ struct OSConfig {
     putStrDiff("pro_url", proProxyUrl);
     putStrDiff("ota_url", otaUrl);
     p.end();
+    sys_iso_flash_end();
     if (mirrorSD) backupToSD();
+  }
+
+  // Non-blocking deferred save called from Core 1 UI -> flushed safely on Core 0!
+  void save(bool mirrorSD = true) const {
+    if (mirrorSD) dirtyMirrorSD = true;
+    dirtySaveAtMs = millis() + 450;
+    dirtySave = true;
+  }
+
+  // Executed strictly inside Core 0 Storage Worker once UI is idle!
+  void flushPendingSave() const {
+    if (!dirtySave) return;
+    uint32_t now = millis();
+    if ((int32_t)(now - dirtySaveAtMs) < 0) return;
+    if ((int32_t)(now - BoardHAL::g_state.ui_busy_until_ms) < 0) return;
+    bool doSd = dirtyMirrorSD;
+    dirtySave = false;
+    dirtyMirrorSD = false;
+    saveNow(doSd);
+  }
+
+  // Called right before reboot/shutdown (after RGB DMA is stopped) so zero settings are lost!
+  void flushNowIfDirty() const {
+    if (!dirtySave) return;
+    bool doSd = dirtyMirrorSD;
+    dirtySave = false;
+    dirtyMirrorSD = false;
+    saveNow(doSd);
   }
 };
 
