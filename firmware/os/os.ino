@@ -106,7 +106,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.6.0 (4-LEVEL ISOLATION C)  ");
+  Serial.println("  METROSLASHOS v2.7.0 (ZERO-GLITCH 14M/12L)  ");
   Serial.println("=============================================");
 
   // 1. Low-level C Boot Guard (RTC + NVS boot-loop detection BEFORE Display/LVGL init!)
@@ -127,7 +127,7 @@ void setup() {
   }
   uint8_t activeMhz = (trialMhz != 0) ? trialMhz : g_cfg.displayMhz;
   uint32_t pclkHz = (uint32_t)activeMhz * 1000000UL;
-  if (pclkHz < 12000000UL || pclkHz > 18000000UL) pclkHz = 12000000UL;
+  if (pclkHz < 12000000UL || pclkHz > 16000000UL) pclkHz = 14000000UL;
 
   // 3. Hardware Bring-up (CH422G/CH32V003 + GT911 + ST7262 Triple-FB PSRAM VSYNC + MicroSD)
   BoardHAL::initExpanderAndTouch();

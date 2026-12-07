@@ -640,17 +640,15 @@ class SettingsApp : public IApp {
       lv_obj_align(hzBtn, LV_ALIGN_RIGHT_MID, -138, 0);
       UIKit::styleFlatBox(hzBtn, th.surface2, th.accent, 2);
       lv_obj_t* hzl = lv_label_create(hzBtn);
-      const char* hzTxt = (g_cfg.displayMhz == 18) ? "45 HZ (18M)" :
-                          ((g_cfg.displayMhz == 16) ? "40 HZ (16M)" :
-                          ((g_cfg.displayMhz == 14) ? "35 HZ (14M)" : "30 HZ (12M)"));
+      const char* hzTxt = (g_cfg.displayMhz == 16) ? "40 HZ (16M)" :
+                          ((g_cfg.displayMhz == 14) ? "35 HZ (14M)" : "30 HZ (12M)");
       lv_label_set_text(hzl, hzTxt);
       lv_obj_set_style_text_font(hzl, &font_sm_12, 0);
       lv_obj_set_style_text_color(hzl, UIKit::C(th.text), 0);
       lv_obj_center(hzl);
       lv_obj_add_event_cb(hzBtn, [](lv_event_t*) {
         uint8_t nextMhz = (g_cfg.displayMhz == 12) ? 14 :
-                          ((g_cfg.displayMhz == 14) ? 16 :
-                          ((g_cfg.displayMhz == 16) ? 18 : 12));
+                          ((g_cfg.displayMhz == 14) ? 16 : 12);
         // Safe pure-C 10-second trial: never overwrites saved safe clock until confirmed!
         boot_guard_set_display_trial(nextMhz);
         UIKit::showToast("PROBANDO NUEVA FRECUENCIA (AUTO-REVERT 10S)...");
@@ -680,7 +678,7 @@ class SettingsApp : public IApp {
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "METROSLASHOS v2.6.0");
+      lv_label_set_text(h, "METROSLASHOS v2.7.0");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
@@ -689,7 +687,7 @@ class SettingsApp : public IApp {
       sys_iso_get_stats(&iso);
       char info[460];
       snprintf(info, sizeof(info),
-        "OS    : METROSLASHOS v2.6.0 (%lu HZ · %s-FB VSYNC)\n"
+        "OS    : METROSLASHOS v2.7.0 (%lu HZ · %s-FB VSYNC)\n"
         "AISL. : CORE1 VISUAL (P4) · CORE0 WI-FI/BLE/NVS · CALM:%lu RESYNC:%lu\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB) · IP %s",

@@ -24,7 +24,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "2.6.0";
+static constexpr const char* CURRENT_VERSION     = "2.7.0";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -41,7 +41,7 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.6.0 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v2.7.0 · Toca 'BUSCAR OTA'";
 
 // Full-Screen Recovery-Style OTA Progress Console State (v2.5.2)
 inline volatile bool   g_consoleVisible  = false;
@@ -204,7 +204,7 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.2.4";
+  cfg.user_agent = "MetroSlashOS/2.7.0";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)

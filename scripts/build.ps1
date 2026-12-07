@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet("all", "bootloader", "os", "os_lvgl")]
+  [ValidateSet("all", "bootloader", "os", "os_c")]
   [string]$Target = "all"
 )
 
@@ -51,29 +51,7 @@ directories:
   }
 
   if ($Target -eq "all" -or $Target -eq "os") {
-    Write-Host "`n=== [2/2] Compilando MetroSlashOS v3.0 PURE-C (0% LVGL, -O2, ota_0 @ 0x210000) ===" -ForegroundColor Cyan
-    New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
-    & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
-      --build-property "upload.maximum_size=6291456" `
-      --build-property "compiler.optimization_flags=-O2" `
-      --build-path (Join-Path $env:TEMP "nmetro_osc_build") `
-      --output-dir "build\os" `
-      "firmware\os_c"
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    # Export under canonical os.ino.* names so flash.ps1 and GitHub OTA stay 100% compatible!
-    Copy-Item "build\os\os_c.ino.bin"            "build\os\os.ino.bin"            -Force
-    Copy-Item "build\os\os_c.ino.bootloader.bin" "build\os\os.ino.bootloader.bin" -Force
-    Copy-Item "build\os\os_c.ino.partitions.bin" "build\os\os.ino.partitions.bin" -Force
-
-    New-Item -ItemType Directory -Force -Path "sdcard\os" | Out-Null
-    Copy-Item "build\os\os.ino.bin" "sdcard\os\metroslash_os.bin" -Force
-    Copy-Item "build\os\os.ino.bin" "sdcard\os\nothing_metro.bin" -Force
-    Write-Host "`n[OK] Imágenes Pure-C exportadas: sdcard\os\metroslash_os.bin + nothing_metro.bin" -ForegroundColor Green
-  }
-
-  if ($Target -eq "os_lvgl") {
-    Write-Host "`n=== Compilando MetroSlashOS Legacy LVGL ===" -ForegroundColor Yellow
+    Write-Host "`n=== [2/2] Compilando MetroSlashOS v2.7.0 (-O2, Zero-Glitch 14MHz/12L, ota_0 @ 0x210000) ===" -ForegroundColor Cyan
     New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
     & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
       --build-property "upload.maximum_size=6291456" `
@@ -82,6 +60,26 @@ directories:
       --output-dir "build\os" `
       "firmware\os"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    New-Item -ItemType Directory -Force -Path "sdcard\os" | Out-Null
+    Copy-Item "build\os\os.ino.bin" "sdcard\os\metroslash_os.bin" -Force
+    Copy-Item "build\os\os.ino.bin" "sdcard\os\nothing_metro.bin" -Force
+    Write-Host "`n[OK] Imágenes MicroSD exportadas: sdcard\os\metroslash_os.bin + nothing_metro.bin" -ForegroundColor Green
+  }
+
+  if ($Target -eq "os_c") {
+    Write-Host "`n=== Compilando MetroSlashOS Experimental Pure-C (firmware\os_c) ===" -ForegroundColor Yellow
+    New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
+    & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
+      --build-property "upload.maximum_size=6291456" `
+      --build-property "compiler.optimization_flags=-O2" `
+      --build-path (Join-Path $env:TEMP "nmetro_osc_build") `
+      --output-dir "build\os" `
+      "firmware\os_c"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Copy-Item "build\os\os_c.ino.bin"            "build\os\os.ino.bin"            -Force
+    Copy-Item "build\os\os_c.ino.bootloader.bin" "build\os\os.ino.bootloader.bin" -Force
+    Copy-Item "build\os\os_c.ino.partitions.bin" "build\os\os.ino.partitions.bin" -Force
   }
 
   Write-Host "`n=== COMPILACIÓN COMPLETADA SIN ERRORES ===" -ForegroundColor Green

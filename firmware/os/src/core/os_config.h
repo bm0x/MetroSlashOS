@@ -28,8 +28,8 @@ struct OSConfig {
   bool homeShowNotifs = true;
   bool homeShowGlance = true;
 
-  // Display Refresh Rate & Hardware Transition Animations (v2.3.0 Triple-FB)
-  uint8_t displayMhz = 12; // 12 (~30Hz), 14 (~35Hz), 16 (~40Hz), 18 (~45Hz Triple-FB)
+  // Display Refresh Rate & Hardware Transition Animations (v2.7.0 Zero-Glitch 12/14MHz)
+  uint8_t displayMhz = 14; // 12 (~30Hz ultra-estable), 14 (~35Hz recomendado), 16 (~40Hz prueba)
   uint8_t animStyle  = 0;  // 0=PUSH, 1=CORTINA, 2=ZOOM, 3=OFF
 
   // Time
@@ -70,8 +70,10 @@ struct OSConfig {
     homeShowMedia     = p.getBool("h_med", true);
     homeShowNotifs    = p.getBool("h_ntf", true);
     homeShowGlance    = p.getBool("h_gln", true);
-    displayMhz        = p.getUChar("d_mhz", 12);
-    if (displayMhz != 12 && displayMhz != 14 && displayMhz != 16 && displayMhz != 18) displayMhz = 12;
+    displayMhz        = p.getUChar("d_mhz", 14);
+    if (displayMhz != 12 && displayMhz != 14 && displayMhz != 16) displayMhz = 14;
+    // One-time v2.7.0 migration: clamp any prior 16/18MHz saved clock down to rock-solid 14MHz!
+    bool migrated27   = p.getBool("v27_clk", false);
     animStyle         = p.getUChar("d_anim", 0);
     if (animStyle > 3) animStyle = 0;
     tzOffsetHours     = p.getChar("tz", -3);
@@ -84,6 +86,14 @@ struct OSConfig {
     proProxyUrl       = p.getString("pro_url", "http://192.168.100.115:8787");
     otaUrl            = p.getString("ota_url", "");
     p.end();
+    if (!migrated27) {
+      displayMhz = 14;
+      Preferences pw;
+      pw.begin("nmetro", false);
+      pw.putUChar("d_mhz", 14);
+      pw.putBool("v27_clk", true);
+      pw.end();
+    }
   }
 
   // Zero-loss MicroSD Config Backup & Auto-Restore (survives full USB NVS wipes!)
