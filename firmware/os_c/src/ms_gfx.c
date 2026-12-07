@@ -128,19 +128,38 @@ static const uint8_t kFont5x7[96][5] = {
   {0x00,0x00,0x00,0x00,0x00}
 };
 
+static int s_dirtyY1 = MS_LCD_H;
+static int s_dirtyY2 = -1;
+
 uint16_t* ms_gfx_begin_frame(void) {
   s_frameStartUs = esp_timer_get_time();
   s_buf = rgb_antitear_pick_free_fb(&g_ms_hw.antitear);
+  s_dirtyY1 = MS_LCD_H;
+  s_dirtyY2 = -1;
   return s_buf;
 }
 
-void ms_gfx_end_frame(void) {
+void ms_gfx_mark_dirty_rows(int y1, int y2) {
+  if (y1 < 0) y1 = 0;
+  if (y2 >= MS_LCD_H) y2 = MS_LCD_H - 1;
+  if (y1 < s_dirtyY1) s_dirtyY1 = y1;
+  if (y2 > s_dirtyY2) s_dirtyY2 = y2;
+}
+
+static void finish_frame_internal(bool full_screen) {
   if (!s_buf) return;
   int64_t drawUs = esp_timer_get_time() - s_frameStartUs;
   g_ms_perf.last_frame_us = (uint32_t)drawUs;
-  g_ms_perf.avg_frame_us = (g_ms_perf.avg_frame_us * 7 + (uint32_t)drawUs) >> 3;
+  g_ms_perf.avg_frame_us = (g_ms_perf.avg_frame_us == 0)
+                             ? (uint32_t)drawUs
+                             : ((g_ms_perf.avg_frame_us * 7 + (uint32_t)drawUs) >> 3);
 
-  rgb_antitear_mark_dirty(&g_ms_hw.antitear, 0, MS_LCD_H - 1);
+  if (full_screen || s_dirtyY2 < s_dirtyY1) {
+    rgb_antitear_mark_dirty(&g_ms_hw.antitear, 0, MS_LCD_H - 1);
+  } else {
+    rgb_antitear_mark_dirty(&g_ms_hw.antitear, s_dirtyY1, s_dirtyY2);
+  }
+
   // TRUE Hardware Triple-Buffer Mailbox Commit -> 1:1 VSYNC consistency!
   if (g_ms_hw.triple_fb) {
     rgb_antitear_commit_triple(&g_ms_hw.antitear, s_buf);
@@ -155,7 +174,7 @@ void ms_gfx_end_frame(void) {
     s_perfSampleUs = now;
     s_lastVsync = g_ms_hw.antitear.vsync_count;
     s_lastRender = g_ms_perf.frame_count;
-  } else if (now - s_perfSampleUs >= 500000LL) { // Update every 500ms for snappy live graph!
+  } else if (now - s_perfSampleUs >= 500000LL) {
     uint32_t curV = g_ms_hw.antitear.vsync_count;
     uint32_t curR = g_ms_perf.frame_count;
     int64_t dt = now - s_perfSampleUs;
@@ -170,6 +189,23 @@ void ms_gfx_end_frame(void) {
     g_ms_perf.hz_hist[idx]  = (uint8_t)(g_ms_perf.vsync_hz   > 60 ? 60 : g_ms_perf.vsync_hz);
     g_ms_perf.hist_idx = (idx + 1) % 60;
   }
+}
+
+void ms_gfx_end_frame(void) {
+  finish_frame_internal(true);
+}
+
+void ms_gfx_end_partial_frame(void) {
+  finish_frame_internal(false);
+}
+
+void ms_gfx_sync_all_fbs(void (*draw_full_screen)(void)) {
+  if (!draw_full_screen) return;
+  s_buf = rgb_antitear_pick_free_fb(&g_ms_hw.antitear);
+  draw_full_screen();
+  uint16_t* done = s_buf;
+  s_buf = NULL;
+  rgb_antitear_sync_both_fbs(&g_ms_hw.antitear, done);
 }
 
 void ms_gfx_present_transition(rgb_trans_type_t type, int top_static_rows, uint16_t accent, int frames,

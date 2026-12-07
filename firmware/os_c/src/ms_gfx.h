@@ -42,6 +42,9 @@ const ms_theme_t* ms_gfx_theme(uint8_t id);
 // Frame lifecycle (TRUE 1:1 VSYNC-locked Triple-FB / Dual-FB)
 uint16_t* ms_gfx_begin_frame(void);
 void ms_gfx_end_frame(void);
+void ms_gfx_sync_all_fbs(void (*draw_full_screen)(void));
+void ms_gfx_mark_dirty_rows(int y1, int y2);
+void ms_gfx_end_partial_frame(void);
 void ms_gfx_present_transition(rgb_trans_type_t type, int top_static_rows, uint16_t accent, int frames,
                                void (*draw_new_screen)(void));
 
