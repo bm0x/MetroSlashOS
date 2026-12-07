@@ -59,21 +59,14 @@ void sys_iso_resync_display(void) {
 
 void sys_iso_acquire_bus_calm(void) {
   ensure_mutexes();
-  bool needWaitLatch = false;
   if (s_busMutex && xSemaphoreTake(s_busMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
     s_calmRefCount++;
-    if (s_calmRefCount == 1 && s_panel && s_nominalPclkHz > kCalmPclkHz) {
-      if (esp_lcd_rgb_panel_set_pclk(s_panel, kCalmPclkHz) == ESP_OK) {
-        s_activePclkHz = kCalmPclkHz;
-        s_calmActivations++;
-        needWaitLatch = true;
-      }
+    if (s_calmRefCount == 1) {
+      // NEVER call esp_lcd_rgb_panel_set_pclk() live on ST7262 (causes 150ms white failsafe flash!).
+      // Keep constant rock-solid PCLK; track calm window purely for Core-0 scheduling & telemetry.
+      s_calmActivations++;
     }
     xSemaphoreGive(s_busMutex);
-  }
-  // Allow 1 VSYNC period (~32 ms) for hardware PCLK down-shift to latch before burst!
-  if (needWaitLatch) {
-    vTaskDelay(pdMS_TO_TICKS(34));
   }
 }
 
@@ -81,16 +74,6 @@ void sys_iso_release_bus_calm(void) {
   ensure_mutexes();
   if (s_busMutex && xSemaphoreTake(s_busMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
     if (s_calmRefCount > 0) s_calmRefCount--;
-    if (s_calmRefCount == 0 && s_panel) {
-      // Always re-lock DMA frame alignment first, then restore nominal PCLK cleanly on VSYNC!
-      esp_lcd_rgb_panel_restart(s_panel);
-      s_dmaResyncs++;
-      if (s_activePclkHz != s_nominalPclkHz) {
-        if (esp_lcd_rgb_panel_set_pclk(s_panel, s_nominalPclkHz) == ESP_OK) {
-          s_activePclkHz = s_nominalPclkHz;
-        }
-      }
-    }
     xSemaphoreGive(s_busMutex);
   }
 }
@@ -105,11 +88,6 @@ void sys_iso_flash_end(void) {
   ensure_mutexes();
   if (s_busMutex && xSemaphoreTake(s_busMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
     s_shieldedNvsCount++;
-    if (s_panel) {
-      // Immediate post-Flash DMA VSYNC re-sync eliminates ANY 1-pixel horizontal drift!
-      esp_lcd_rgb_panel_restart(s_panel);
-      s_dmaResyncs++;
-    }
     xSemaphoreGive(s_busMutex);
   }
   sys_iso_release_bus_calm();

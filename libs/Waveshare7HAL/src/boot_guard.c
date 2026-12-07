@@ -27,10 +27,11 @@ static void ensure_rtc_init(void) {
 
 int boot_guard_safe_bounce_lines(uint32_t pclk_hz, int v_res) {
   if (v_res <= 0) return 10;
-  int target = (pclk_hz >= 16000000U) ? 16 : ((pclk_hz >= 14000000U) ? 12 : 10);
-  // Guarantee exact integer divisor of v_res (required by esp_lcd_new_rgb_panel!)
+  // 12 lines at 14-18MHz (480/12=40 exact divisor!) saves +12.8 KB contiguous internal SRAM
+  // vs 16 lines (38.4 KB vs 51.2 KB) while staying rock-solid for Octal PSRAM DMA!
+  int target = (pclk_hz >= 14000000U) ? 12 : 10;
   if (v_res % target == 0) return target;
-  const int candidates[] = {16, 12, 10, 8, 6, 4, 2, 1};
+  const int candidates[] = {12, 10, 8, 6, 4, 2, 1};
   for (int i = 0; i < (int)(sizeof(candidates) / sizeof(candidates[0])); i++) {
     if (candidates[i] <= target && (v_res % candidates[i] == 0)) return candidates[i];
   }

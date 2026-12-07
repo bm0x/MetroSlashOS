@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet("all", "bootloader", "os")]
+  [ValidateSet("all", "bootloader", "os", "os_lvgl")]
   [string]$Target = "all"
 )
 
@@ -35,6 +35,7 @@ directories:
     }
   }
   Sync-IfChanged "config\partitions_16mb.csv" "firmware\bootloader\partitions.csv"
+  Sync-IfChanged "config\partitions_16mb.csv" "firmware\os_c\partitions.csv"
   Sync-IfChanged "config\partitions_16mb.csv" "firmware\os\partitions.csv"
   Sync-IfChanged "config\lv_conf.h" ".tools\user\libraries\lv_conf.h"
 
@@ -50,7 +51,29 @@ directories:
   }
 
   if ($Target -eq "all" -or $Target -eq "os") {
-    Write-Host "`n=== [2/2] Compilando MetroSlashOS v2.1 (-O2 velocidad, ota_0 @ 0x210000, 6MB) ===" -ForegroundColor Cyan
+    Write-Host "`n=== [2/2] Compilando MetroSlashOS v3.0 PURE-C (0% LVGL, -O2, ota_0 @ 0x210000) ===" -ForegroundColor Cyan
+    New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
+    & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
+      --build-property "upload.maximum_size=6291456" `
+      --build-property "compiler.optimization_flags=-O2" `
+      --build-path (Join-Path $env:TEMP "nmetro_osc_build") `
+      --output-dir "build\os" `
+      "firmware\os_c"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    # Export under canonical os.ino.* names so flash.ps1 and GitHub OTA stay 100% compatible!
+    Copy-Item "build\os\os_c.ino.bin"            "build\os\os.ino.bin"            -Force
+    Copy-Item "build\os\os_c.ino.bootloader.bin" "build\os\os.ino.bootloader.bin" -Force
+    Copy-Item "build\os\os_c.ino.partitions.bin" "build\os\os.ino.partitions.bin" -Force
+
+    New-Item -ItemType Directory -Force -Path "sdcard\os" | Out-Null
+    Copy-Item "build\os\os.ino.bin" "sdcard\os\metroslash_os.bin" -Force
+    Copy-Item "build\os\os.ino.bin" "sdcard\os\nothing_metro.bin" -Force
+    Write-Host "`n[OK] Imágenes Pure-C exportadas: sdcard\os\metroslash_os.bin + nothing_metro.bin" -ForegroundColor Green
+  }
+
+  if ($Target -eq "os_lvgl") {
+    Write-Host "`n=== Compilando MetroSlashOS Legacy LVGL ===" -ForegroundColor Yellow
     New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
     & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
       --build-property "upload.maximum_size=6291456" `
@@ -59,11 +82,6 @@ directories:
       --output-dir "build\os" `
       "firmware\os"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    New-Item -ItemType Directory -Force -Path "sdcard\os" | Out-Null
-    Copy-Item "build\os\os.ino.bin" "sdcard\os\metroslash_os.bin" -Force
-    Copy-Item "build\os\os.ino.bin" "sdcard\os\nothing_metro.bin" -Force
-    Write-Host "`n[OK] Imágenes MicroSD exportadas: sdcard\os\metroslash_os.bin + nothing_metro.bin" -ForegroundColor Green
   }
 
   Write-Host "`n=== COMPILACIÓN COMPLETADA SIN ERRORES ===" -ForegroundColor Green
