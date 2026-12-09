@@ -1,13 +1,31 @@
 param(
-  [string]$Port = "COM5",
+  [string]$Port = "AUTO",
   [int]$Baud = 460800,
-  [switch]$WipeNvs
+  [switch]$WipeNvs,
+  [int]$WaitSeconds = 20
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Push-Location $Root
 try {
+  $DetectScript = Join-Path $PSScriptRoot "detect_esp_port.ps1"
+  $livePorts = [System.IO.Ports.SerialPort]::GetPortNames()
+
+  if (-not $Port -or $Port -ieq "AUTO" -or ($livePorts -notcontains $Port)) {
+    if ($Port -and $Port -ine "AUTO" -and ($livePorts -notcontains $Port)) {
+      Write-Host "[AVISO] El puerto $Port no esta conectado. Buscando ESP32-S3 automaticamente..." -ForegroundColor Yellow
+    }
+    $det = & $DetectScript -Interactive -WaitSeconds $WaitSeconds
+    if ($LASTEXITCODE -ne 0 -or -not $det) {
+      throw "No se detecto ninguna placa ESP32-S3 por USB. Conecta el cable (USB o UART) y vuelve a intentar."
+    }
+    $parts = ($det | Select-Object -Last 1) -split '\|', 2
+    $Port = $parts[0].Trim()
+    $Kind = if ($parts.Count -gt 1) { $parts[1].Trim() } else { "ESP32-S3 USB" }
+    Write-Host "[AUTO] Placa detectada en $Port ($Kind)" -ForegroundColor Green
+  }
+
   $Esptool = Get-ChildItem ".tools\data\packages\esp32\tools\esptool_py" -Recurse -Filter "esptool.exe" | Select-Object -First 1 -ExpandProperty FullName
   $BootApp0 = Get-ChildItem ".tools\data\packages\esp32\hardware\esp32" -Recurse -Filter "boot_app0.bin" | Select-Object -First 1 -ExpandProperty FullName
 

@@ -61,17 +61,17 @@ if ($Ip) {
   }
 }
 
-if (-not $Port) {
-  $usbDev = Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
-    $_.Name -match 'COM\d+' -and $_.Name -match 'CH34|USB|Serial|JTAG|CP210|Espressif' -and $_.Name -notmatch 'Bluetooth'
-  } | Select-Object -First 1
-  if ($usbDev -and $usbDev.Name -match '(COM\d+)') {
-    $Port = $Matches[1]
-  } else {
-    $ports = [System.IO.Ports.SerialPort]::GetPortNames()
-    $Port = if ($ports -contains 'COM5') { 'COM5' } elseif ($ports -contains 'COM6') { 'COM6' } else { "" }
+if (-not $Port -or $Port -ieq "AUTO" -or ([System.IO.Ports.SerialPort]::GetPortNames() -notcontains $Port)) {
+  $detectScript = Join-Path $PSScriptRoot "detect_esp_port.ps1"
+  if (Test-Path $detectScript) {
+    $autoPort = & $detectScript -Quiet
+    if ($LASTEXITCODE -eq 0 -and $autoPort) {
+      $Port = ($autoPort | Select-Object -Last 1).Trim()
+    }
   }
-  if (-not $Port) { throw "No ESP32-S3 USB COM port detected (connect USB or pass -Ip <ESP32_IP>)" }
+  if (-not $Port -or $Port -ieq "AUTO") {
+    throw "No se detecto puerto USB de ESP32-S3 (conecta USB o usa -Ip <ESP32_IP>)"
+  }
 }
 
 $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, 'None', 8, 'One'
