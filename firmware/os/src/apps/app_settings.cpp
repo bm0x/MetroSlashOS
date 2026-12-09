@@ -677,7 +677,7 @@ class SettingsApp : public IApp {
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "METROSLASHOS v3.1.0");
+      lv_label_set_text(h, "METROSLASHOS v3.1.2");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
@@ -686,7 +686,7 @@ class SettingsApp : public IApp {
       sys_iso_get_stats(&iso);
       char info[460];
       snprintf(info, sizeof(info),
-        "OS    : METROSLASHOS v3.1.0 (%lu HZ · %s-FB VSYNC)\n"
+        "OS    : METROSLASHOS v3.1.2 (%lu HZ · %s-FB VSYNC)\n"
         "AISL. : CORE1 VISUAL (P4) · CORE0 WI-FI/BLE/NVS · CALM:%lu RESYNC:%lu\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB) · IP %s",

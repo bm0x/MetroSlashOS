@@ -34,7 +34,7 @@ struct ThemePalette {
 
 namespace ThemeEngine {
 
-static ThemePalette g_themes[THEME_COUNT] = {
+inline ThemePalette g_themes[THEME_COUNT] = {
   {
     THEME_NOTHING_METRO,
     "Nothing Metro",

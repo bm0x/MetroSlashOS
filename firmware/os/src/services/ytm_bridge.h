@@ -162,12 +162,26 @@ inline void initBleHid() {
 inline void sendMediaKey(uint8_t bitMask, const char* cmdName) {
   g_lastCmd = cmdName;
   g_cmdSeq++;
-  if (g_hidReady && g_hidPhoneConnected && g_mediaChar) {
-    uint8_t press = bitMask;
-    uint8_t release = 0x00;
-    g_mediaChar.setValue(&press, 1);
-    g_mediaChar.notify();
+  if (!(g_hidReady && g_hidPhoneConnected && g_mediaChar)) return;
+  uint8_t press = bitMask;
+  g_mediaChar.setValue(&press, 1);
+  g_mediaChar.notify();
+
+  if (xPortGetCoreID() == 1) {
+    // Called from an LVGL click callback (Core 1): NEVER block the UI task for
+    // 28 ms. Schedule the HID release with a one-shot LVGL timer instead.
+    static lv_timer_t* s_releaseTimer = nullptr;
+    if (s_releaseTimer) lv_timer_delete(s_releaseTimer);
+    s_releaseTimer = lv_timer_create([](lv_timer_t* t) {
+      uint8_t release = 0x00;
+      if (g_mediaChar) { g_mediaChar.setValue(&release, 1); g_mediaChar.notify(); }
+      lv_timer_delete(t);
+    }, 28, nullptr);
+    lv_timer_set_repeat_count(s_releaseTimer, 1);
+  } else {
+    // Core 0 (radio/HTTP/BLE task): a short blocking delay is harmless here.
     delay(28);
+    uint8_t release = 0x00;
     g_mediaChar.setValue(&release, 1);
     g_mediaChar.notify();
   }

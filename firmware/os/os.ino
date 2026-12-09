@@ -106,7 +106,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v3.1.0 (ZERO-GLITCH 14M/12L)  ");
+  Serial.println("  METROSLASHOS v3.1.2 (ZERO-GLITCH 14M/12L)  ");
   Serial.println("=============================================");
 
   // 1. Low-level C Boot Guard (RTC + NVS boot-loop detection BEFORE Display/LVGL init!)
@@ -182,7 +182,9 @@ void setup() {
 
   // 5. Strict Core-1 Visual Priority Elevation + Dedicated Core-0 Radio/Storage Domain!
   sys_iso_pin_visual_core1();
-  xTaskCreatePinnedToCore(core0RadioStorageTask, "iso_core0", 6144, nullptr, 1, nullptr, 0);
+  // 8 KB: this task runs Wi-Fi polling, BLE HID and HTTP/JSON String parsing
+  // (audit: 6 KB was below the headroom of comparable tasks at 8-10 KB).
+  xTaskCreatePinnedToCore(core0RadioStorageTask, "iso_core0", 8192, nullptr, 1, nullptr, 0);
 
   Serial.printf("[OS] Ready! Core1=Visual(P4) Core0=RF/NVS(P1) | Free SRAM: %u KB, PSRAM: %u KB\n",
                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),

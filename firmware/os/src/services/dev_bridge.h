@@ -56,10 +56,12 @@ inline String getApiToken() {
       for (int i = 0; i < 32; i++) buf[i] = kHex[esp_random() & 0xF];
       buf[32] = '\0';
       g_apiToken = buf;
+      sys_iso_flash_begin(); // shield RGB DMA: NVS write may run on Core 1 (serial TOKEN)
       Preferences pw;
       pw.begin("nmetro", false);
       pw.putString("api_tok", g_apiToken);
       pw.end();
+      sys_iso_flash_end();
       Serial.printf("[AUTH] Generated HTTP API token: %s\n", g_apiToken.c_str());
     }
     g_apiTokenLoaded = true;
@@ -165,9 +167,8 @@ inline String buildTelemetryJson() {
 
 inline bool saveScreenshotToSD(String& outPath) {
   if (!BoardHAL::g_state.sd_ok || !BoardHAL::g_state.antitear.front_fb) return false;
-  if (BoardHAL::g_state.sd_mutex && xSemaphoreTakeRecursive(BoardHAL::g_state.sd_mutex, pdMS_TO_TICKS(200)) != pdTRUE) {
-    return false;
-  }
+  BoardHAL::SdLockGuard sdGuard(pdMS_TO_TICKS(200)); // RAII: serialized vs Core 0 hot-plug
+  if (!sdGuard.locked) return false;
   if (!SD.exists("/screenshots")) SD.mkdir("/screenshots");
   char p[48];
   snprintf(p, sizeof(p), "/screenshots/shot_%lu.bmp", (unsigned long)(millis() / 1000));
@@ -191,7 +192,6 @@ inline bool saveScreenshotToSD(String& outPath) {
     f.close();
     ok = true;
   }
-  if (BoardHAL::g_state.sd_mutex) xSemaphoreGiveRecursive(BoardHAL::g_state.sd_mutex);
   return ok;
 }
 

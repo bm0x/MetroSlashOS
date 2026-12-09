@@ -197,6 +197,17 @@ void attachKeyboard(lv_obj_t* ta, KbDoneFn onReadyCb) {
   s_kbReadyCb = onReadyCb;
   s_kbMode = 0;
 
+  // UAF guard: if the target textarea is destroyed while the keyboard is open
+  // (e.g. lv_obj_clean() during a page rebuild), drop the raw pointer and close
+  // the keyboard instead of dereferencing freed memory on the next key press.
+  lv_obj_add_event_cb(ta, [](lv_event_t* e) {
+    if ((lv_obj_t*)lv_event_get_target(e) == s_kbTargetTa) {
+      s_kbTargetTa = nullptr;
+      s_kbReadyCb = nullptr;
+      if (s_keyboard) { lv_obj_delete(s_keyboard); s_keyboard = nullptr; }
+    }
+  }, LV_EVENT_DELETE, nullptr);
+
   s_keyboard = lv_buttonmatrix_create(lv_layer_top());
   lv_obj_set_size(s_keyboard, 800, 272);
   lv_obj_align(s_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
@@ -445,6 +456,7 @@ void rebootToRecovery() {
   BoardHAL::cleanShutdownDisplay(true, themeAccent565());
   g_cfg.flushNowIfDirty();
 
+  sys_iso_flash_begin(); // NVS + otadata write: keep the bus quiet even post-DMA
   Preferences prefs;
   prefs.begin("bootcfg", false);
   prefs.putBool("enter_rec", true);
@@ -455,6 +467,7 @@ void rebootToRecovery() {
   if (factory) {
     esp_ota_set_boot_partition(factory);
   }
+  sys_iso_flash_end();
   esp_restart();
 }
 

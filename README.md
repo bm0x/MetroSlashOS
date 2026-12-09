@@ -144,6 +144,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 
 - **Contribuciones:** lee [`CONTRIBUTING.md`](CONTRIBUTING.md) — todo cambio debe compilar limpio con `build.ps1 -Target os`.
 - **Vulnerabilidades:** no abras issues públicos; usa [GitHub Security Advisories](https://github.com/bm0x/MetroSlashOS/security/advisories/new) (política completa en [`SECURITY.md`](SECURITY.md)).
 - **Historial de versiones:** [`CHANGELOG.md`](CHANGELOG.md).
+- **Rendimiento (medición y experimentos):** [`PERFORMANCE.md`](PERFORMANCE.md).
 
 ### Licencia
 

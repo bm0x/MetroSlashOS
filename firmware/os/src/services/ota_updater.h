@@ -25,7 +25,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "3.1.0";
+static constexpr const char* CURRENT_VERSION     = "3.1.2";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -44,7 +44,7 @@ inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
 inline String g_latestSha256 = "";      // SHA-256 of metroslash_os.bin from latest.json
 inline String g_latestRecSha256 = "";   // SHA-256 of metroslash_recovery.bin from latest.json
-inline String g_statusText = "MetroSlashOS v3.1.0 · Toca 'BUSCAR OTA'";
+inline String g_statusText = "MetroSlashOS v3.1.2 · Toca 'BUSCAR OTA'";
 
 // Computes the lowercase hex SHA-256 of a buffer (65-byte output incl. NUL).
 inline bool sha256Hex(const uint8_t* data, size_t len, char out[65]) {
@@ -225,7 +225,7 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/3.1.0";
+  cfg.user_agent = "MetroSlashOS/3.1.2";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)

@@ -77,8 +77,9 @@ static lv_obj_t* createQrWidget(lv_obj_t* parent, const char* text) {
 static void syncYtmWidgets() {
   if (s_ytmTitleLbl)   UIKit::setLabelIfChanged(s_ytmTitleLbl, NetServices::g_ytm.title.c_str());
   if (s_ytmArtistLbl) {
-    String sub = NetServices::g_ytm.artist + " · " + NetServices::g_ytm.album;
-    UIKit::setLabelIfChanged(s_ytmArtistLbl, sub.c_str());
+    char sub[112];
+    snprintf(sub, sizeof(sub), "%s · %s", NetServices::g_ytm.artist.c_str(), NetServices::g_ytm.album.c_str());
+    UIKit::setLabelIfChanged(s_ytmArtistLbl, sub);
   }
   if (s_ytmStatusLbl) {
     const char* st;

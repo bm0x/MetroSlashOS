@@ -1020,15 +1020,19 @@ inline void fetchTask(void* param) {
       WebBlock b; b.type = WebBlockType::PARAGRAPH;
       b.text = "Inserta una MicroSD FAT32 con archivos en /web/saved/, o abre app://demo para probar HTML+CSS+JS.";
       blocks.push_back(b);
-    } else if (!SD.exists(sdPath)) {
-      title = "Archivo SD no encontrado";
-      WebBlock b; b.type = WebBlockType::PARAGRAPH;
-      b.text = "No existe: " + sdPath;
-      blocks.push_back(b);
     } else {
-      size_t sz = 0;
-      parseFromSDFile(sdPath.c_str(), url, title, blocks, script, sz);
-      stats = "LOCAL SD · " + String((unsigned)(sz / 1024)) + " KB · " + String(blocks.size()) + " bloques · " + String(millis() - tStart) + " ms";
+      bool sdExists;
+      { BoardHAL::SdLockGuard sdGuard; sdExists = SD.exists(sdPath); }
+      if (!sdExists) {
+        title = "Archivo SD no encontrado";
+        WebBlock b; b.type = WebBlockType::PARAGRAPH;
+        b.text = "No existe: " + sdPath;
+        blocks.push_back(b);
+      } else {
+        size_t sz = 0;
+        parseFromSDFile(sdPath.c_str(), url, title, blocks, script, sz);
+        stats = "LOCAL SD · " + String((unsigned)(sz / 1024)) + " KB · " + String(blocks.size()) + " bloques · " + String(millis() - tStart) + " ms";
+      }
     }
   } else if (WiFi.status() != WL_CONNECTED) {
     title = "Sin conexión Wi-Fi";

@@ -45,10 +45,11 @@ class HomeTilesApp : public IApp {
     if (m_date)  UIKit::setLabelIfChanged(m_date, dBuf);
 
     if (m_wifiChipLbl) {
-      String ws = (WiFi.status() == WL_CONNECTED)
-          ? ("WF · " + WiFi.SSID())
-          : (NetServices::g_wifiEnabled ? "WF · SIN RED" : "WF · OFF");
-      UIKit::setLabelIfChanged(m_wifiChipLbl, ws.c_str());
+      // Stack buffer instead of String concat: zero heap churn on the 1 Hz tick.
+      char wb[40];
+      if (WiFi.status() == WL_CONNECTED) snprintf(wb, sizeof(wb), "WF · %s", WiFi.SSID().c_str());
+      else snprintf(wb, sizeof(wb), "%s", NetServices::g_wifiEnabled ? "WF · SIN RED" : "WF · OFF");
+      UIKit::setLabelIfChanged(m_wifiChipLbl, wb);
     }
     if (m_bleChipLbl) {
       const char* bs = !g_cfg.bleEnabled ? "BLE · OFF"
