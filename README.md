@@ -3,7 +3,7 @@
 Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3-Touch-LCD-7** (800×480 RGB565, táctil capacitivo GT911, expansor I²C CH422G/CH32V003, 16 MB Flash, 8 MB Octal PSRAM a 80 MHz, MicroSD con Hot-Plug), fusionando la claridad tipográfica de **NothingOS** (`Doto`, `Space Grotesk`, `Space Mono`) con el lenguaje visual y modular de **Metro UI**.
 
 > **Repositorio oficial:** `https://github.com/bm0x/MetroSlashOS`  
-> **Última versión:** `v3.1.0` *(Fase 1 de hardening: API token + POST en el puente HTTP, verificación SHA-256 OTA, sin contraseña Wi-Fi en backups MicroSD, mutex SD global, widgets 1 Hz sin invalidación)* + `Recovery v2.5` *(Blindaje Anti-Brick en C: Watchdog hardware, Safe-Mode 30 Hz, Rollback A/B automático con SHA-256, Recovery OTA atómico en PSRAM y respaldo automático de Wi-Fi en MicroSD)*
+> **Última versión:** `v3.1.2` *(Fases 1–4 de la auditoría: API token + POST en el puente HTTP, verificación SHA-256 OTA, sin contraseña Wi-Fi en backups MicroSD, mutex SD global, heap LVGL híbrido, widgets 1 Hz sin invalidación, fix UAF del teclado)* + `Recovery v2.6` *(Blindaje Anti-Brick en C: Watchdog hardware, Safe-Mode 30 Hz, Rollback A/B automático con SHA-256, Recovery OTA atómico en PSRAM, respaldo automático de Wi-Fi en MicroSD, diagnóstico ampliado del chipset con FPS en vivo)*
 
 ---
 
@@ -64,7 +64,7 @@ MetroSlashOS/
 │   ├── rgb_transition.{h,c}        # Compositor C de transiciones hardware a 39.5 FPS
 │   └── esp32s3_rom_boot.{h,c}      # Reinicio digital SW_SYS_RST hacia Mask ROM Download Mode
 ├── firmware/
-│   ├── bootloader/bootloader.ino   # Partición factory (2 MB): Touch Recovery v2.1
+│   ├── bootloader/bootloader.ino   # Partición factory (2 MB): Touch Recovery v2.6.0
 │   ├── os/                         # ⭐ SO productivo (C++/LVGL 9) — línea v3.1.0
 │   │   ├── os.ino                  # Entrypoint Dual-FB VSYNC 16 MHz + Standby GT911
 │   │   └── src/

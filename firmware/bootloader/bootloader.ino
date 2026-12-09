@@ -5,13 +5,14 @@
 #include "esp_partition.h"
 #include "esp_rom_crc.h"
 #include "esp_chip_info.h"
+#include "esp_system.h"
 #include "nvs_flash.h"
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
 #include <Waveshare7HAL.h>
 
 // ============================================================================
-// NOTHING // METRO RECOVERY v2.0 (16MB Flash Factory Partition @ 0x10000)
+// NOTHING // METRO RECOVERY v2.6.0 (16MB Flash Factory Partition @ 0x10000)
 // ============================================================================
 // Full Touch Recovery Environment for Waveshare ESP32-S3-Touch-LCD-7:
 //  - Boot OS (ota_0 / ota_1 slot inspection)
@@ -108,6 +109,29 @@ static const uint8_t FONT5X7[64][5] = {
 
 static uint16_t* s_canvas = nullptr;
 
+// ---- Live FPS telemetry (panel VSYNC + rendered presents) ----
+static uint32_t s_presentCount = 0;
+static uint32_t s_fpsLastMs = 0, s_fpsVsync0 = 0, s_fpsPresent0 = 0;
+static uint32_t s_panelFps = 0, s_renderFps = 0;
+
+static void updateFpsStats() {
+  uint32_t nowMs = millis();
+  if (s_fpsLastMs == 0) {
+    s_fpsLastMs = nowMs;
+    s_fpsVsync0 = BoardHAL::g_state.antitear.vsync_count;
+    s_fpsPresent0 = s_presentCount;
+    return;
+  }
+  uint32_t dt = nowMs - s_fpsLastMs;
+  if (dt < 1000) return;
+  uint32_t vs = BoardHAL::g_state.antitear.vsync_count;
+  s_panelFps  = (uint32_t)(((vs - s_fpsVsync0) * 1000ULL) / dt);
+  s_renderFps = (uint32_t)(((s_presentCount - s_fpsPresent0) * 1000ULL) / dt);
+  s_fpsVsync0 = vs;
+  s_fpsPresent0 = s_presentCount;
+  s_fpsLastMs = nowMs;
+}
+
 // ---- Cache-Coherent Staging Canvas Drawing Primitives ----
 static inline void fillRect(int x, int y, int w, int h, uint16_t color) {
   if (!s_canvas) return;
@@ -130,11 +154,13 @@ static inline void presentScreen() {
       memcpy(dst, s_canvas, (size_t)BoardHAL::LCD_H_RES * (size_t)BoardHAL::LCD_V_RES * sizeof(uint16_t));
       rgb_antitear_mark_dirty(&BoardHAL::g_state.antitear, 0, BoardHAL::LCD_V_RES - 1);
       rgb_antitear_commit_frame(&BoardHAL::g_state.antitear, dst);
+      s_presentCount++; updateFpsStats();
       return;
     }
   }
   esp_lcd_panel_draw_bitmap(BoardHAL::g_state.panel, 0, 0,
                             BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, s_canvas);
+  s_presentCount++; updateFpsStats();
 }
 
 static inline void drawBorderRect(int x, int y, int w, int h, uint16_t color, int thick = 1) {
@@ -179,28 +205,35 @@ struct RectBtn {
   }
 };
 
-// Wait for touch release (debounce between screens)
+// Wait for touch release: 10 ms polling + double-sample debounce (max 1.5 s).
 static void waitTouchRelease() {
   int16_t tx = 0, ty = 0;
   uint32_t start = millis();
   while (millis() - start < 1500) {
+    updateFpsStats();
     if (!BoardHAL::readTouch(tx, ty)) {
-      delay(40);
-      if (!BoardHAL::readTouch(tx, ty)) break;
+      delay(20);
+      if (!BoardHAL::readTouch(tx, ty)) return;
     }
-    delay(20);
+    delay(10);
   }
 }
 
-// Wait for a single clean tap and return coordinates
+// Wait for a single clean tap: 10 ms polling (100 Hz input) + 2-sample debounce
+// for a snappier, phantom-free response than the old 20 ms single-sample loop.
 static bool waitTap(int16_t& outX, int16_t& outY, uint32_t timeoutMs = 0) {
   uint32_t start = millis();
   while (timeoutMs == 0 || (millis() - start < timeoutMs)) {
-    if (BoardHAL::readTouch(outX, outY)) {
-      waitTouchRelease();
-      return true;
+    updateFpsStats();
+    int16_t x = 0, y = 0;
+    if (BoardHAL::readTouch(x, y)) {
+      delay(8);
+      if (BoardHAL::readTouch(outX, outY)) {
+        waitTouchRelease();
+        return true;
+      }
     }
-    delay(20);
+    delay(10);
   }
   return false;
 }
@@ -209,7 +242,7 @@ static bool waitTap(int16_t& outX, int16_t& outY, uint32_t timeoutMs = 0) {
 static int g_logLine = 0;
 static void drawConsoleFrame(const char* headerRight) {
   fillRect(0, 0, BoardHAL::LCD_H_RES, BoardHAL::LCD_V_RES, COL_BG);
-  drawText(40, 24, "METROSLASHOS // RECOVERY V2.2", 2, COL_MUTED, false);
+  drawText(40, 24, "METROSLASHOS // RECOVERY V2.6", 2, COL_MUTED, false);
   if (headerRight) drawText(540, 24, headerRight, 2, COL_ACCENT, false);
   fillRect(746, 26, 12, 12, COL_ACCENT);
 
@@ -261,7 +294,19 @@ static void drawProgressBar(int pct, const char* subtitle) {
 
 // ---- Partition & Firmware Helpers (Low-Level C SHA-256 + Segment Verification!) ----
 static bool hasValidApp(const esp_partition_t* part) {
-  return boot_guard_verify_partition_image(part);
+  return part && boot_guard_verify_partition_image(part);
+}
+
+// SHA-256 verification of 6 MB partitions takes seconds: cache the result so
+// redrawing a menu/screen never re-verifies the same partitions repeatedly.
+static bool s_ota0Valid = false, s_ota1Valid = false;
+static uint32_t s_otaValidMs = 0;
+static void refreshOtaValidity(const esp_partition_t* ota0, const esp_partition_t* ota1, bool force = false) {
+  uint32_t now = millis();
+  if (!force && s_otaValidMs != 0 && (now - s_otaValidMs) < 2000) return;
+  s_ota0Valid = hasValidApp(ota0);
+  s_ota1Valid = hasValidApp(ota1);
+  s_otaValidMs = now ? now : 1;
 }
 
 static uint32_t computeFileFingerprint(File& f, size_t& outSize) {
@@ -506,27 +551,35 @@ static void runTouchDigitizerTest() {
   presentScreen();
 
   int16_t tx = 0, ty = 0;
+  int16_t lastX = -100, lastY = -100;
   uint32_t samples = 0;
   while (true) {
+    updateFpsStats();
     if (BoardHAL::readTouch(tx, ty)) {
       if (exitBtn.hit(tx, ty)) {
         waitTouchRelease();
         return;
       }
-      samples++;
-      // Draw crisp crosshair dot where finger touched
-      fillRect(tx - 5, ty - 5, 11, 11, COL_ACCENT);
-      fillRect(tx - 2, ty - 2, 5, 5, COL_TEXT);
+      // Redraw only on real movement (or every 10th sample for the HUD):
+      // a 768 KB presentScreen per 15 ms sample was pure overdraw.
+      bool moved = abs(tx - lastX) > 2 || abs(ty - lastY) > 2;
+      if (moved || (samples % 10) == 0) {
+        samples++;
+        lastX = tx; lastY = ty;
+        fillRect(tx - 5, ty - 5, 11, 11, COL_ACCENT);
+        fillRect(tx - 2, ty - 2, 5, 5, COL_TEXT);
 
-      // Update live coordinates HUD
-      fillRect(16, 16, 460, 48, COL_CARD);
-      drawBorderRect(16, 16, 460, 48, COL_ACCENT);
-      char hud[64];
-      snprintf(hud, sizeof(hud), "X:%03d  Y:%03d  MUESTRAS:%lu", (int)tx, (int)ty, (unsigned long)samples);
-      drawText(28, 32, hud, 2, COL_OK, false);
-      presentScreen();
+        // Live coordinates + FPS HUD
+        fillRect(16, 16, 460, 48, COL_CARD);
+        drawBorderRect(16, 16, 460, 48, COL_ACCENT);
+        char hud[80];
+        snprintf(hud, sizeof(hud), "X:%03d Y:%03d N:%lu FPS:%lu", (int)tx, (int)ty,
+                 (unsigned long)samples, (unsigned long)s_renderFps);
+        drawText(28, 32, hud, 2, COL_OK, false);
+        presentScreen();
+      }
     }
-    delay(15);
+    delay(10); // 100 Hz touch sampling
   }
 }
 
@@ -558,7 +611,7 @@ static void runSystemDiagnostics() {
       if (Wire.endTransmission() == 0) {
         char hx[8];
         snprintf(hx, sizeof(hx), "%s0X%02X", i2cFound ? " " : "", addr);
-        if (strlen(i2cList) + strlen(hx) < sizeof(i2cList) - 1) strcat(i2cList, hx);
+        if (strlen(i2cList) + strlen(hx) < 40) strcat(i2cList, hx);
         i2cFound++;
       }
     }
@@ -574,62 +627,102 @@ static void runSystemDiagnostics() {
     esp_chip_info(&ci);
     const esp_partition_t* ota0 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, nullptr);
     const esp_partition_t* ota1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    refreshOtaValidity(ota0, ota1, true);
 
     // Draw Diagnostic Cards
     fillRect(24, 56, 752, 314, COL_CARD);
     drawBorderRect(24, 56, 752, 314, COL_BORDER);
 
     char line[96];
-    int y = 72;
+    int y = 66;
     auto drawDiagRow = [&](const char* k, const char* v, uint16_t vc) {
       drawText(40, y, k, 2, COL_MUTED, false);
       drawText(236, y, v, 2, vc, false);
-      y += 30;
+      y += 24;
     };
 
-    snprintf(line, sizeof(line), "ESP32-S3 REV %d.%d (%d CORES @ %lu MHZ)",
+    snprintf(line, sizeof(line), "ESP32-S3 REV %d.%d | %d CORES @ %lu MHZ",
              ci.revision / 100, ci.revision % 100, ci.cores, (unsigned long)ESP.getCpuFreqMHz());
-    drawDiagRow("PROCESADOR:", line, COL_TEXT);
+    drawDiagRow("CPU      :", line, COL_TEXT);
+
+    snprintf(line, sizeof(line), "ESP32-S3-WROOM-1 N%uR%u | PSRAM OPI",
+             (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
+             (unsigned)(ESP.getPsramSize() / (1024 * 1024)));
+    drawDiagRow("MODELO   :", line, COL_TEXT);
+
+    const char* fm = "?";
+    switch (ESP.getFlashChipMode()) {
+      case FM_QIO: fm = "QIO"; break;
+      case FM_QOUT: fm = "QOUT"; break;
+      case FM_DIO: fm = "DIO"; break;
+      case FM_DOUT: fm = "DOUT"; break;
+      case FM_FAST_READ: fm = "FAST"; break;
+      case FM_SLOW_READ: fm = "SLOW"; break;
+      default: break;
+    }
+    snprintf(line, sizeof(line), "%u MB @ %lu MHZ %s",
+             (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
+             (unsigned long)(ESP.getFlashChipSpeed() / 1000000UL), fm);
+    drawDiagRow("FLASH    :", line, COL_TEXT);
 
     snprintf(line, sizeof(line), "%u KB LIBRES / %u KB (%s)",
              (unsigned)(ESP.getFreePsram() / 1024),
              (unsigned)(ESP.getPsramSize() / 1024),
              psramOk ? "TEST 256KB OK" : "ERROR");
-    drawDiagRow("PSRAM OPI :", line, psramOk ? COL_OK : COL_ACCENT);
+    drawDiagRow("PSRAM OPI:", line, psramOk ? COL_OK : COL_ACCENT);
 
-    snprintf(line, sizeof(line), "%u KB SRAM INTERNA  /  %u MB FLASH",
+    snprintf(line, sizeof(line), "%u KB LIBRES / MAYOR %u KB",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-             (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)));
-    drawDiagRow("MEMORIA   :", line, COL_TEXT);
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+    drawDiagRow("SRAM INT :", line, COL_TEXT);
 
     const char* expName = (BoardHAL::g_state.expander == BoardHAL::ExpanderType::CH422G) ? "CH422G" :
                           (BoardHAL::g_state.expander == BoardHAL::ExpanderType::CH32V003) ? "CH32V003" : "NINGUNO";
-    snprintf(line, sizeof(line), "%s  |  GT911: %s (0X%02X)",
+    snprintf(line, sizeof(line), "%s | GT911: %s (0X%02X)",
              expName, BoardHAL::g_state.gt911_ok ? "OK" : "ERROR", BoardHAL::g_state.gt911_addr);
-    drawDiagRow("EXP/TOUCH :", line, BoardHAL::g_state.gt911_ok ? COL_OK : COL_WARN);
+    drawDiagRow("EXP/TOUCH:", line, BoardHAL::g_state.gt911_ok ? COL_OK : COL_WARN);
 
     snprintf(line, sizeof(line), "%d DISP: %s", i2cFound, i2cList);
-    drawDiagRow("BUS I2C   :", line, COL_CYAN);
+    drawDiagRow("BUS I2C  :", line, COL_CYAN);
 
-    snprintf(line, sizeof(line), "RGB 800X480 ST7262  |  16-BIT RGB565 OK");
-    drawDiagRow("PANTALLA  :", line, COL_OK);
+    snprintf(line, sizeof(line), "RGB 800X480 ST7262 | VSYNC %lu HZ | RND %lu FPS",
+             (unsigned long)s_panelFps, (unsigned long)s_renderFps);
+    drawDiagRow("PANTALLA :", line, COL_OK);
 
     if (sdOk) {
-      snprintf(line, sizeof(line), "MONTADA %llu MB  |  BIN OS: %s",
+      snprintf(line, sizeof(line), "MONTADA %llu MB | BIN OS: %s",
                (unsigned long long)BoardHAL::g_state.sd_total_mb, sdHasBin ? "DETECTADO" : "NO HALLADO");
     } else {
       snprintf(line, sizeof(line), "NO INSERTADA (SPI CS=EXIO4)");
     }
-    drawDiagRow("MICROSD   :", line, sdOk ? COL_OK : COL_WARN);
+    drawDiagRow("MICROSD  :", line, sdOk ? COL_OK : COL_WARN);
 
-    snprintf(line, sizeof(line), "OTA_0:%s  |  OTA_1:%s  |  FACTORY:OK",
-             hasValidApp(ota0) ? "OK" : "VACIO",
-             hasValidApp(ota1) ? "OK" : "VACIO");
-    drawDiagRow("PARTICION :", line, hasValidApp(ota0) ? COL_OK : COL_WARN);
+    snprintf(line, sizeof(line), "OTA0:%s OTA1:%s FAC:OK RUN:%s",
+             s_ota0Valid ? "OK" : "--",
+             s_ota1Valid ? "OK" : "--",
+             running ? running->label : "?");
+    drawDiagRow("PARTICION:", line, s_ota0Valid ? COL_OK : COL_WARN);
 
-    snprintf(line, sizeof(line), "MAC %012llX  |  RADIO: WI-FI + BLE 5.0",
-             (unsigned long long)ESP.getEfuseMac());
-    drawDiagRow("ID PLACA  :", line, COL_MUTED);
+    const char* rst = "DESCONOCIDO";
+    switch (esp_reset_reason()) {
+      case ESP_RST_POWERON: rst = "POWER-ON"; break;
+      case ESP_RST_EXT: rst = "PIN EXTERNO"; break;
+      case ESP_RST_SW: rst = "REINICIO SW"; break;
+      case ESP_RST_PANIC: rst = "PANIC (CRASH)"; break;
+      case ESP_RST_INT_WDT: rst = "WATCHDOG INT"; break;
+      case ESP_RST_TASK_WDT: rst = "WATCHDOG TASK"; break;
+      case ESP_RST_WDT: rst = "WATCHDOG"; break;
+      case ESP_RST_DEEPSLEEP: rst = "DEEP SLEEP"; break;
+      case ESP_RST_BROWNOUT: rst = "BROWNOUT (VOLTAJE)"; break;
+      case ESP_RST_SDIO: rst = "SDIO"; break;
+      default: break;
+    }
+    drawDiagRow("ULTIMO ARR:", rst, COL_MUTED);
+
+    snprintf(line, sizeof(line), "MAC %012llX | IDF %s",
+             (unsigned long long)ESP.getEfuseMac(), esp_get_idf_version());
+    drawDiagRow("ID PLACA :", line, COL_MUTED);
 
     // Bottom Interactive Action Bar
     RectBtn bColor  = {24,  386, 178, 76};
@@ -745,16 +838,20 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
 
   // Header strip
   drawText(24, 16, "METROSLASHOS", 3, COL_TEXT, true);
-  drawText(278, 16, "RECOVERY V2.5.1", 3, COL_ACCENT, true);
+  drawText(278, 16, "RECOVERY V2.6.0", 3, COL_ACCENT, true);
   fillRect(764, 22, 12, 12, COL_ACCENT);
 
+  refreshOtaValidity(ota0, ota1);
+  esp_chip_info_t ci; esp_chip_info(&ci);
   char sub[112];
-  snprintf(sub, sizeof(sub), "ESP32-S3 240MHZ  |  PSRAM:%uMB  |  SD:%s  |  ACTIVO:%s  |  OTA0:%s  OTA1:%s",
+  snprintf(sub, sizeof(sub), "ESP32-S3 REV %d.%d 240MHZ | PSRAM:%uMB | SD:%s | %s | OTA0:%s OTA1:%s | FPS:%lu",
+           ci.revision / 100, ci.revision % 100,
            (unsigned)(ESP.getPsramSize() / (1024 * 1024)),
            BoardHAL::g_state.sd_ok ? "OK" : "NO",
-           activeSlot == 1 ? "OTA_1" : "OTA_0",
-           hasValidApp(ota0) ? "OK" : "--",
-           hasValidApp(ota1) ? "OK" : "--");
+           activeSlot == 1 ? "ACTIVO:OTA_1" : "ACTIVO:OTA_0",
+           s_ota0Valid ? "OK" : "--",
+           s_ota1Valid ? "OK" : "--",
+           (unsigned long)s_renderFps);
   drawText(24, 48, sub, 1, COL_MUTED, false);
   fillRect(24, 64, 752, 1, COL_BORDER);
 
@@ -768,12 +865,12 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
   RectBtn tReboot     = {24,  378, 368, 84};
   RectBtn tPowerOff   = {408, 378, 368, 84};
 
-  const esp_partition_t* curPart = (activeSlot == 1) ? ota1 : ota0;
-  const esp_partition_t* altPart = (activeSlot == 1) ? ota0 : ota1;
+  bool curValid = (activeSlot == 1) ? s_ota1Valid : s_ota0Valid;
+  bool altValid = (activeSlot == 1) ? s_ota0Valid : s_ota1Valid;
 
   tBootActive.draw(activeSlot == 1 ? "SLOT ACTIVO: OTA_1 (APP2)" : "SLOT ACTIVO: OTA_0 (APP1)",
                    "INICIAR OS",
-                   hasValidApp(curPart)
+                   curValid
                        ? (activeSlot == 1 ? "ARRANCAR METROSLASHOS (OTA_1)" : "ARRANCAR METROSLASHOS (OTA_0)")
                        : "SLOT ACTIVO SIN FIRMWARE",
                    COL_ACCENT, COL_ACCENT, COL_TEXT, COL_TEXT, COL_TEXT);
@@ -796,7 +893,7 @@ static void drawRecoveryMainMenu(const esp_partition_t* ota0, const esp_partitio
 
   tSwapSlot.draw("CAMBIAR SLOT DUAL-OTA",
                  activeSlot == 1 ? "ARRANCAR OTA_0" : "ARRANCAR OTA_1",
-                 hasValidApp(altPart)
+                 altValid
                      ? (activeSlot == 1 ? "FIJAR Y ARRANCAR OTA_0 (APP1)" : "FIJAR Y ARRANCAR OTA_1 (APP2)")
                      : "SLOT ALTERNATIVO VACIO",
                  COL_CARD, COL_CYAN, COL_CYAN, COL_TEXT, COL_MUTED);
@@ -832,7 +929,8 @@ static void runRecoveryLoop() {
     if (!waitTap(tx, ty)) continue;
 
     if (tBootActive.hit(tx, ty)) {
-      if (activeSlot == 1 && hasValidApp(ota1)) {
+      refreshOtaValidity(ota0, ota1, true);
+      if (activeSlot == 1 && s_ota1Valid) {
         bootIntoPartition(ota1, "METROSLASHOS (OTA_1)");
       } else {
         saveActiveOtaSlot(0);
@@ -855,7 +953,9 @@ static void runRecoveryLoop() {
     } else if (tSwapSlot.hit(tx, ty)) {
       uint8_t nextSlot = (activeSlot == 1) ? 0 : 1;
       const esp_partition_t* nextPart = (nextSlot == 1) ? ota1 : ota0;
-      if (hasValidApp(nextPart)) {
+      refreshOtaValidity(ota0, ota1, true);
+      bool nextValid = (nextSlot == 1) ? s_ota1Valid : s_ota0Valid;
+      if (nextValid) {
         saveActiveOtaSlot(nextSlot);
         bootIntoPartition(nextPart, nextSlot == 1 ? "METROSLASHOS (OTA_1)" : "METROSLASHOS (OTA_0)");
       }
@@ -873,7 +973,7 @@ static void runRecoveryLoop() {
 void setup() {
   Serial.begin(115200);
   delay(150);
-  Serial.println("\n=== METROSLASHOS RECOVERY v2.5.1 (BOOT SHUTDOWN C) ===");
+  Serial.println("\n=== METROSLASHOS RECOVERY v2.6.0 (BOOT SHUTDOWN C) ===");
 
   BoardHAL::initExpanderAndTouch();
   BoardHAL::initRGBDisplay(2, 12000000); // Dual-FB 12MHz PCLK -> enables silky pure-C Boot Shutdown curtain!

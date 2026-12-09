@@ -3,6 +3,24 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 Este proyecto usa versionado `vMAJOR.MINOR.PATCH` con tag git por release.
 
+## [Unreleased]
+
+### Recovery v2.6.0 (`firmware/bootloader`)
+- **Toques optimizados**: muestreo a 100 Hz (antes 50 Hz) con debounce de
+  2 muestras → respuesta más rápida y sin toques fantasma.
+- **Telemetría FPS en vivo**: VSYNC del panel y FPS renderizados, visibles en
+  el subtítulo del menú, en Diagnósticos y en el test táctil.
+- **Diagnósticos ampliados del ESP32-S3-WROOM-1**: modelo derivado (N16R8),
+  revisión del chip, velocidad/modo de Flash, PSRAM y SRAM con bloque mayor,
+  expánder/GT911, bus I²C, partición en ejecución, **motivo del último
+  reinicio** (power-on, panic, watchdog, brownout, deep sleep…) y versión IDF.
+- **Caché de verificación SHA-256**: `hasValidApp()` ya no re-verifica 6 MB en
+  cada redibujo del menú/diagnóstico (antes podía ejecutarse 3–4 veces por
+  frame); se refresca cada 2 s o al pulsar una acción.
+- **Test táctil sin sobrecarga**: solo redibuja el canvas de 768 KB cuando el
+  dedo se mueve (antes cada 15 ms).
+
+
 ## [3.1.2] - 2026-12-09
 
 Fases 2–4 de la auditoría completa: robustez, refactor puntual y rendimiento.
