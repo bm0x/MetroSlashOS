@@ -1,15 +1,28 @@
 # Local self-contained toolchain & build outputs
 .tools/
 build/
+*.elf
+*.map
+compile_commands.json
 
 # Auto-synced partition files (source of truth is config/partitions_16mb.csv)
 firmware/bootloader/partitions.csv
 firmware/os/partitions.csv
 
-# Generated SD binary artifact (recreated by scripts/build.ps1)
-sdcard/os/*.bin
+# Generated SD binary artifacts (recreated by scripts/build.ps1)
+*.bin
+sdcard/screenshots/
+
+# Secrets & env (the firmware uses per-device API tokens — never commit these)
+.env
+*.pem
+*.key
 
 # OS / Editor noise
 .DS_Store
 Thumbs.db
 *.log
+*.bak
+*~
+.vscode/
+.idea/

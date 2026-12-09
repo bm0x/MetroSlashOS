@@ -3,7 +3,7 @@
 Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3-Touch-LCD-7** (800×480 RGB565, táctil capacitivo GT911, expansor I²C CH422G/CH32V003, 16 MB Flash, 8 MB Octal PSRAM a 80 MHz, MicroSD con Hot-Plug), fusionando la claridad tipográfica de **NothingOS** (`Doto`, `Space Grotesk`, `Space Mono`) con el lenguaje visual y modular de **Metro UI**.
 
 > **Repositorio oficial:** `https://github.com/bm0x/MetroSlashOS`  
-> **Última versión:** `v2.2.4` + `Recovery v2.5` *(Blindaje Anti-Brick en C: Watchdog hardware, Safe-Mode 30 Hz, Rollback A/B automático con SHA-256, Recovery OTA atómico en PSRAM y respaldo automático de Wi-Fi en MicroSD)*
+> **Última versión:** `v3.1.0` *(Fase 1 de hardening: API token + POST en el puente HTTP, verificación SHA-256 OTA, sin contraseña Wi-Fi en backups MicroSD, mutex SD global, widgets 1 Hz sin invalidación)* + `Recovery v2.5` *(Blindaje Anti-Brick en C: Watchdog hardware, Safe-Mode 30 Hz, Rollback A/B automático con SHA-256, Recovery OTA atómico en PSRAM y respaldo automático de Wi-Fi en MicroSD)*
 
 ---
 
@@ -65,16 +65,17 @@ MetroSlashOS/
 │   └── esp32s3_rom_boot.{h,c}      # Reinicio digital SW_SYS_RST hacia Mask ROM Download Mode
 ├── firmware/
 │   ├── bootloader/bootloader.ino   # Partición factory (2 MB): Touch Recovery v2.1
-│   └── os/
-│       ├── os.ino                  # Entrypoint Dual-FB VSYNC 16 MHz + Standby GT911
-│       └── src/
-│           ├── core/               # os_config.h (NVS wear-guard), theme_engine.h, pim_storage.h
-│           ├── services/           # net_services.h, ytm_bridge.h (BLE HID + HTTP + GATT 0xFFF0),
-│           │                       # notif_center.h, web_engine.h, ota_updater.h, dev_bridge.h
-│           ├── ui/                 # app_interface.h, ui_kit.{h,cpp}, ui_shell.{h,cpp}, qrcodegen.{h,c}
-│           ├── apps/               # app_home.cpp, app_settings.cpp, app_browser.cpp,
-│           │                       # app_calendar.cpp, app_notes.cpp, app_ytmusic.cpp
-│           └── fonts/              # 6 fuentes NothingOS sin compresión (bitmap_format=0)
+│   ├── os/                         # ⭐ SO productivo (C++/LVGL 9) — línea v3.1.0
+│   │   ├── os.ino                  # Entrypoint Dual-FB VSYNC 16 MHz + Standby GT911
+│   │   └── src/
+│   │       ├── core/               # os_config.h (NVS wear-guard), theme_engine.h, pim_storage.h
+│   │       ├── services/           # net_services.h, ytm_bridge.h (BLE HID + HTTP + GATT 0xFFF0),
+│   │       │                       # notif_center.h, web_engine.h, ota_updater.h, dev_bridge.h
+│   │       ├── ui/                 # app_interface.h, ui_kit.{h,cpp}, ui_shell.{h,cpp}, qrcodegen.{h,c}
+│   │       ├── apps/               # app_home.cpp, app_settings.cpp, app_browser.cpp,
+│   │       │                       # app_calendar.cpp, app_notes.cpp, app_ytmusic.cpp
+│   │       └── fonts/              # 6 fuentes NothingOS sin compresión (bitmap_format=0)
+│   └── os_c/                       # Variante experimental 100% C puro (0% LVGL, FreeRTOS + ESP-IDF)
 ├── assets/fonts/                   # Fuentes TTF fuente
 ├── sdcard/                         # Estructura raíz lista para MicroSD FAT32
 └── scripts/
@@ -134,4 +135,21 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 
    - **Notificaciones:** `POST http://<IP>/api/notify` con parámetros `app`, `sender`, `msg` (o escribe `APP|REMITENTE|MENSAJE` en BLE GATT `0xFFF0 / 0xFFF1`).
    - **Metadatos de canción:** `POST http://<IP>/api/meta` con `title`, `artist`, `album` (o `META|TÍTULO|ARTISTA|ÁLBUM` en BLE GATT `0xFFF1`).
    - **Leer respuestas enviadas desde el ESP32:** `GET http://<IP>/api/replies?token=<API_TOKEN>` (o suscripción Notify en BLE `0xFFF2`).
-   - **Comandos de control DevBridge:** `POST http://<IP>/api/dev?token=<API_TOKEN>&cmd=<COMANDO>` (obligatorio: token + POST desde v2.8).
+   - **Comandos de control DevBridge:** `POST http://<IP>/api/dev?token=<API_TOKEN>&cmd=<COMANDO>` (obligatorio: token + POST desde v3.1.0).
+
+---
+
+## Contribuir, Seguridad y Licencia
+
+- **Contribuciones:** lee [`CONTRIBUTING.md`](CONTRIBUTING.md) — todo cambio debe compilar limpio con `build.ps1 -Target os`.
+- **Vulnerabilidades:** no abras issues públicos; usa [GitHub Security Advisories](https://github.com/bm0x/MetroSlashOS/security/advisories/new) (política completa en [`SECURITY.md`](SECURITY.md)).
+- **Historial de versiones:** [`CHANGELOG.md`](CHANGELOG.md).
+
+### Licencia
+
+Este proyecto se distribuye bajo **GNU General Public License v3.0** — ver [`LICENSE`](LICENSE).
+
+Terceros (sus licencias se mantienen intactas):
+- `firmware/os/src/ui/qrcodegen.{c,h}` — MIT, © Project Nayuki.
+- `assets/fonts/` (Doto, Space Grotesk, Space Mono) — SIL Open Font License 1.1 de sus autores.
+- LVGL 9.2.2, ArduinoJson, ESP-IDF/Arduino-ESP32 — sus licencias originales (MIT/LGPL/Apache).
