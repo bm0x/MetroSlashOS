@@ -15,6 +15,10 @@ inline lv_color_t C(uint32_t hex) { return lv_color_hex(hex); }
 
 void styleFlatBox(lv_obj_t* obj, uint32_t bg, uint32_t border, int radius = 2);
 
+// Set label text ONLY when it actually changed (avoids per-tick invalidate+realloc
+// in 1 Hz live/status widgets — lv_label_set_text() always invalidates).
+void setLabelIfChanged(lv_obj_t* label, const char* text);
+
 lv_obj_t* createMetroTile(lv_obj_t* parent, int x, int y, int w, int h,
                           uint32_t bg, uint32_t border, const char* tag,
                           const char* title, const char* sub,

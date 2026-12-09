@@ -51,7 +51,7 @@ directories:
   }
 
   if ($Target -eq "all" -or $Target -eq "os") {
-    Write-Host "`n=== [2/2] Compilando MetroSlashOS v2.7.0 (-O2, Zero-Glitch 14MHz/12L, ota_0 @ 0x210000) ===" -ForegroundColor Cyan
+    Write-Host "`n=== [2/2] Compilando MetroSlashOS v3.1.0 (-O2, Zero-Glitch 14MHz/12L, ota_0 @ 0x210000) ===" -ForegroundColor Cyan
     New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
     & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
       --build-property "upload.maximum_size=6291456" `

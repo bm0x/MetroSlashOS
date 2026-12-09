@@ -1,10 +1,11 @@
 param(
   [string]$Port = "",
   [string]$Ip = "",
-  [ValidateSet("stat", "screenshot", "nav", "cmd")]
+  [ValidateSet("stat", "screenshot", "nav", "cmd", "token")]
   [string]$Action = "stat",
   [string]$Arg = "home",
-  [string]$Out = "screenshot.bmp"
+  [string]$Out = "screenshot.bmp",
+  [string]$Token = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,19 +30,35 @@ function Save-BmpOrPng([byte[]]$Bytes, [string]$OutPath) {
 }
 
 if ($Ip) {
-  if ($Action -eq "stat") {
-    (Invoke-WebRequest -Uri "http://$Ip/api/telemetry" -UseBasicParsing -TimeoutSec 8).Content
-  } elseif ($Action -eq "screenshot") {
-    $resp = Invoke-WebRequest -Uri "http://$Ip/api/screenshot.bmp" -UseBasicParsing -TimeoutSec 15
-    Save-BmpOrPng -Bytes $resp.Content -OutPath $Out
-    Write-Host "[OK] Screenshot saved to $Out ($((Get-Item $Out).Length) bytes)" -ForegroundColor Green
-  } elseif ($Action -eq "nav") {
-    (Invoke-WebRequest -Uri "http://$Ip/api/dev?cmd=NAV%20$Arg" -UseBasicParsing -TimeoutSec 8).Content
-  } elseif ($Action -eq "cmd") {
-    $enc = [Uri]::EscapeDataString($Arg)
-    (Invoke-WebRequest -Uri "http://$Ip/api/dev?cmd=$enc" -UseBasicParsing -TimeoutSec 8).Content
+  # Wi-Fi endpoints require the per-device API token (X-Metro-Token / ?token=).
+  # Get it once over USB serial:  .\dev_ctl.ps1 -Action token
+  # or set it via env:  $env:METROSLASH_TOKEN = "<token>"
+  if (-not $Token) { $Token = $env:METROSLASH_TOKEN }
+  $hdr = @{}
+  if ($Token) { $hdr['X-Metro-Token'] = $Token }
+  try {
+    if ($Action -eq "stat") {
+      (Invoke-WebRequest -Uri "http://$Ip/api/telemetry" -Headers $hdr -UseBasicParsing -TimeoutSec 8).Content
+    } elseif ($Action -eq "screenshot") {
+      $uri = "http://$Ip/api/screenshot.bmp"
+      if ($Token) { $uri += "?token=$([Uri]::EscapeDataString($Token))" }
+      $resp = Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 15
+      Save-BmpOrPng -Bytes $resp.Content -OutPath $Out
+      Write-Host "[OK] Screenshot saved to $Out ($((Get-Item $Out).Length) bytes)" -ForegroundColor Green
+    } elseif ($Action -eq "nav") {
+      $enc = [Uri]::EscapeDataString("NAV $Arg")
+      (Invoke-WebRequest -Uri "http://$Ip/api/dev?cmd=$enc" -Headers $hdr -Method Post -UseBasicParsing -TimeoutSec 8).Content
+    } elseif ($Action -eq "cmd") {
+      $enc = [Uri]::EscapeDataString($Arg)
+      (Invoke-WebRequest -Uri "http://$Ip/api/dev?cmd=$enc" -Headers $hdr -Method Post -UseBasicParsing -TimeoutSec 8).Content
+    }
+    exit 0
+  } catch {
+    if ("$($_.Exception.Message)" -match "401|Unauthorized") {
+      throw "401 Unauthorized: pass -Token <API_TOKEN> (read it with '-Action token' over USB serial) or set `$env:METROSLASH_TOKEN"
+    }
+    throw
   }
-  exit 0
 }
 
 if (-not $Port) {
@@ -69,6 +86,11 @@ try {
     $sp.WriteLine("DEV:STAT")
     Start-Sleep -Milliseconds 350
     Write-Host $sp.ReadExisting()
+  } elseif ($Action -eq "token") {
+    $sp.WriteLine("DEV:TOKEN")
+    Start-Sleep -Milliseconds 350
+    $raw = $sp.ReadExisting()
+    if ($raw -match 'DEV:RESP\s+(\S+)') { Write-Host $Matches[1] } else { Write-Host $raw }
   } elseif ($Action -eq "nav") {
     $sp.WriteLine("DEV:NAV $Arg")
     Start-Sleep -Milliseconds 300

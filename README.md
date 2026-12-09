@@ -40,11 +40,12 @@ Sistema operativo gráfico modular de alto rendimiento para **Waveshare ESP32-S3
 
 ### Telemetría PC, Control Remoto y Capturas de Pantalla (`dev_bridge.h`)
 - **Puente Dual USB Serial + Wi-Fi HTTP**: permite inspeccionar telemetría JSON en vivo (`FPS`, `VSYNC`, `SRAM libre/bloque mayor`, `PSRAM`, `Wi-Fi/RSSI`, `NTP`, `SD`, errores TLS), navegar entre pantallas (`NAV home|apps|wifi|ble|themes|sys|ytm|web|cal|notes`, `BACK`, `LOCK`, `WAKE`, `OTA_CHECK`, `REBOOT`, `RECOVERY`) y descargar **capturas de pantalla 800×480 RGB565 exactas** directamente del framebuffer hardware (`front_fb`) vía HTTP (`GET /api/screenshot.bmp`), USB Serial (`DEV:SCREEN`) o guardándolas en MicroSD (`/screenshots/shot_*.bmp`).
-- **Herramienta CLI para PC (`scripts/dev_ctl.ps1`)**: soporta auto-detección de puerto COM o dirección IP (`-Ip <IP>`) y conversión automática a `.png`.
+- **Herramienta CLI para PC (`scripts/dev_ctl.ps1`)**: soporta auto-detección de puerto COM o dirección IP (`-Ip <IP>`), conversión automática a `.png` y el token de API (`-Action token` por USB / `-Token <token>` por Wi-Fi).
+- **API Token (seguridad)**: todos los endpoints de control/telemetría Wi-Fi (`/api/dev`, `/api/lock`, `/api/cmd`, `/api/telemetry`, `/api/screenshot.bmp`, `/api/state`, `/api/replies`, `/dev`) exigen un token por dispositivo (cabecera `X-Metro-Token` o `?token=`), generado en el primer arranque y guardado en NVS. Se obtiene por USB Serial con `DEV:TOKEN` (o `dev_ctl.ps1 -Action token`) y viaja embebido en las páginas `/ytm` y `/dev` (el QR de pairing lo entrega al teléfono). Las acciones de control ahora son **POST** (blindaje CSRF). `/api/notify` y `/api/meta` siguen abiertos para integraciones (MacroDroid/Tasker) pero sanitizan y limitan sus campos.
 
 ### Entorno Táctil Recovery v2.2 (`factory` @ 2 MB) y Dual-OTA Wi-Fi
 - **Recovery interactivo completo**: arrancar `ota_0`/`ota_1`, flashear `/os/nothing_metro.bin` desde MicroSD con barra de progreso, **Factory Reset (NVS)** con confirmación, **Diagnósticos de Hardware** (CPU, test de integridad PSRAM de 256 KB, escáner bus I²C, test RGB de colores y cruceta táctil GT911) y **Modo Boot USB/UART ROM real** (`esp32s3_rom_boot.c` mediante `RTC_CNTL_FORCE_DOWNLOAD_BOOT` + `esp_rom_software_reset_system()`).
-- **Actualizador Dual-OTA Wi-Fi (`ota_updater.h`)**: descarga y verifica binarios ESP32 (`0xE9`) directamente sobre la partición inactiva (`ota_0 ↔ ota_1`, 6 MB c/u) con reinicio seguro.
+- **Actualizador Dual-OTA Wi-Fi (`ota_updater.h`)**: descarga y verifica binarios ESP32 (`0xE9` + **SHA-256 contra `latest.json`**) directamente sobre la partición inactiva (`ota_0 ↔ ota_1`, 6 MB c/u) con reinicio seguro; si el hash del manifiesto no coincide, la imagen se rechaza sin tocar la Flash.
 
 ---
 
@@ -118,8 +119,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\prepare_sdcard.ps1 -DriveLett
 
 # DevBridge: telemetría, control remoto y captura de pantalla PNG (por USB o Wi-Fi)
 powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Action stat
-powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 -Action screenshot -Out .\shot.png
-powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 -Action nav -Arg sys
+powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Action token        # leer API token por USB
+powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 -Token <API_TOKEN> -Action screenshot -Out .\shot.png
+powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 -Token <API_TOKEN> -Action nav -Arg sys
 ```
 
 ---
@@ -131,4 +133,5 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev_ctl.ps1 -Ip 192.168.1.50 
 3. Para automatizar notificaciones y canciones en vivo desde Android:
    - **Notificaciones:** `POST http://<IP>/api/notify` con parámetros `app`, `sender`, `msg` (o escribe `APP|REMITENTE|MENSAJE` en BLE GATT `0xFFF0 / 0xFFF1`).
    - **Metadatos de canción:** `POST http://<IP>/api/meta` con `title`, `artist`, `album` (o `META|TÍTULO|ARTISTA|ÁLBUM` en BLE GATT `0xFFF1`).
-   - **Leer respuestas enviadas desde el ESP32:** `GET http://<IP>/api/replies` (o suscripción Notify en BLE `0xFFF2`).
+   - **Leer respuestas enviadas desde el ESP32:** `GET http://<IP>/api/replies?token=<API_TOKEN>` (o suscripción Notify en BLE `0xFFF2`).
+   - **Comandos de control DevBridge:** `POST http://<IP>/api/dev?token=<API_TOKEN>&cmd=<COMANDO>` (obligatorio: token + POST desde v2.8).

@@ -11,6 +11,7 @@
 #include "esp_partition.h"
 #include "esp_heap_caps.h"
 #include "freertos/idf_additions.h"
+#include "mbedtls/md.h"
 #include "net_services.h"
 #include <Waveshare7HAL.h>
 
@@ -24,7 +25,7 @@
 
 namespace OtaUpdater {
 
-static constexpr const char* CURRENT_VERSION     = "2.7.0";
+static constexpr const char* CURRENT_VERSION     = "3.1.0";
 static constexpr const char* GITHUB_MANIFEST     = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/latest.json";
 static constexpr const char* GITHUB_DIRECT_BIN   = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_os.bin";
 static constexpr const char* GITHUB_RECOVERY_BIN = "https://github.com/bm0x/MetroSlashOS/releases/latest/download/metroslash_recovery.bin";
@@ -41,7 +42,27 @@ inline int g_lastTlsEspErr = 0;
 inline int g_lastTlsStackErr = 0;
 inline String g_latestVersion = "";
 inline String g_latestUrl = GITHUB_DIRECT_BIN;
-inline String g_statusText = "MetroSlashOS v2.7.0 · Toca 'BUSCAR OTA'";
+inline String g_latestSha256 = "";      // SHA-256 of metroslash_os.bin from latest.json
+inline String g_latestRecSha256 = "";   // SHA-256 of metroslash_recovery.bin from latest.json
+inline String g_statusText = "MetroSlashOS v3.1.0 · Toca 'BUSCAR OTA'";
+
+// Computes the lowercase hex SHA-256 of a buffer (65-byte output incl. NUL).
+inline bool sha256Hex(const uint8_t* data, size_t len, char out[65]) {
+  const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (!info) return false;
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  unsigned char dig[32];
+  bool ok = (mbedtls_md_setup(&ctx, info, 0) == 0 &&
+             mbedtls_md_starts(&ctx) == 0 &&
+             mbedtls_md_update(&ctx, data, len) == 0 &&
+             mbedtls_md_finish(&ctx, dig) == 0);
+  mbedtls_md_free(&ctx);
+  if (!ok) return false;
+  for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", dig[i]);
+  out[64] = '\0';
+  return true;
+}
 
 // Full-Screen Recovery-Style OTA Progress Console State (v2.5.2)
 inline volatile bool   g_consoleVisible  = false;
@@ -204,7 +225,7 @@ inline void checkTask(void*) {
 
   esp_http_client_config_t cfg = {};
   cfg.url = GITHUB_MANIFEST;
-  cfg.user_agent = "MetroSlashOS/2.7.0";
+  cfg.user_agent = "MetroSlashOS/3.1.0";
   cfg.timeout_ms = 18000;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1536; // Must hold long GitHub S3 signed 302 redirect URLs (~800 bytes)
@@ -230,9 +251,20 @@ inline void checkTask(void*) {
     if (deserializeJson(doc, ctx.body) == DeserializationError::Ok) {
       String remVer = doc["version"] | "";
       String remUrl = doc["url"] | GITHUB_DIRECT_BIN;
+      String remSha = doc["sha256"] | "";
+      String remRecSha = doc["recovery_sha256"] | "";
       if (remVer.startsWith("v") || remVer.startsWith("V")) remVer = remVer.substring(1);
       g_latestVersion = remVer;
       g_latestUrl = remUrl;
+      remSha.toLowerCase();
+      remRecSha.toLowerCase();
+      g_latestSha256 = (remSha.length() == 64) ? remSha : "";
+      g_latestRecSha256 = (remRecSha.length() == 64) ? remRecSha : "";
+      if (g_latestSha256.length() == 64) {
+        Serial.println("[OTA] Manifest sha256 loaded (integrity check armed)");
+      } else {
+        Serial.println("[OTA] WARNING: manifest has no valid sha256");
+      }
 
       if (remVer.length() > 0 && isVersionNewer(remVer, CURRENT_VERSION)) {
         g_updateAvailable = true;
@@ -408,6 +440,27 @@ inline void otaTask(void* param) {
     g_running = false;
     vTaskDelete(nullptr);
     return;
+  }
+
+  // Integrity: verify the staged image against the SHA-256 published in latest.json
+  if (g_latestSha256.length() == 64) {
+    consoleProgress(89, ctx.received, ctx.received, "VERIFICANDO SHA-256 DEL MANIFIESTO...");
+    char h[65] = {0};
+    bool computed = sha256Hex(stageBuf, ctx.received, h);
+    bool shaOk = computed && strcasecmp(h, g_latestSha256.c_str()) == 0;
+    if (!shaOk) {
+      Serial.printf("[OTA] SHA-256 MISMATCH: got=%s want=%s\n",
+                    computed ? h : "(hash error)", g_latestSha256.c_str());
+      heap_caps_free(stageBuf);
+      consoleFinishError("SHA-256 NO COINCIDE CON EL MANIFIESTO - IMAGEN RECHAZADA");
+      setStatus("Error: sha256 del binario no coincide con latest.json", 0);
+      g_running = false;
+      vTaskDelete(nullptr);
+      return;
+    }
+    consoleLog("CHK", "SHA-256 DEL MANIFIESTO VERIFICADO OK");
+  } else {
+    consoleLog("CHK", "AVISO: MANIFIESTO SIN SHA256 (VALIDACION 0xE9+TAMANO)");
   }
 
   consoleProgress(90, ctx.received, ctx.received, "CABECERA 0XE9 Y TAMANO VERIFICADOS OK");
@@ -596,6 +649,25 @@ inline void recoveryOtaTask(void*) {
     g_running = false;
     vTaskDelete(nullptr);
     return;
+  }
+
+  // Integrity: verify recovery image against recovery_sha256 from latest.json (when published)
+  if (g_latestRecSha256.length() == 64) {
+    consoleProgress(91, ctx.received, ctx.received, "VERIFICANDO SHA-256 DEL RECOVERY...");
+    char h[65] = {0};
+    bool computed = sha256Hex(stageBuf, ctx.received, h);
+    bool shaOk = computed && strcasecmp(h, g_latestRecSha256.c_str()) == 0;
+    if (!shaOk) {
+      Serial.printf("[REC-OTA] SHA-256 MISMATCH: got=%s want=%s\n",
+                    computed ? h : "(hash error)", g_latestRecSha256.c_str());
+      heap_caps_free(stageBuf);
+      consoleFinishError("SHA-256 RECOVERY NO COINCIDE - IMAGEN RECHAZADA");
+      setStatus("Error: sha256 del recovery no coincide con latest.json", 0);
+      g_running = false;
+      vTaskDelete(nullptr);
+      return;
+    }
+    consoleLog("CHK", "SHA-256 RECOVERY VERIFICADO OK");
   }
 
   consoleProgress(92, ctx.received, ctx.received, "RECOVERY VERIFICADO! GRABANDO FACTORY (~1.5s)...");

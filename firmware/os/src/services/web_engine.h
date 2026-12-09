@@ -107,6 +107,7 @@ inline bool ensureProBuffer() {
 
 inline void ensureSDDirs() {
   if (!BoardHAL::g_state.sd_ok) return;
+  BoardHAL::SdLockGuard sdGuard;
   if (!SD.exists("/web")) SD.mkdir("/web");
   if (!SD.exists("/web/cache")) SD.mkdir("/web/cache");
   if (!SD.exists("/web/saved")) SD.mkdir("/web/saved");
@@ -762,6 +763,7 @@ inline bool parseFromString(const char* raw, size_t len, const String& baseUrl,
 
 inline bool parseFromSDFile(const char* path, const String& baseUrl, String& outTitle,
                             std::vector<WebBlock>& outBlocks, String& outScript, size_t& outBytes) {
+  BoardHAL::SdLockGuard sdGuard; // serialize vs Core 0 hot-plug task
   File f = SD.open(path, FILE_READ);
   if (!f) return false;
   outBytes = f.size();
@@ -811,18 +813,21 @@ inline bool parseFromSDFile(const char* path, const String& baseUrl, String& out
 inline void loadBookmarks() {
   ensureMutex();
   std::vector<WebBookmark> bms;
-  if (BoardHAL::g_state.sd_ok && SD.exists("/web/bookmarks.json")) {
-    File f = SD.open("/web/bookmarks.json", FILE_READ);
-    if (f) {
-      JsonDocument doc;
-      if (deserializeJson(doc, f) == DeserializationError::Ok && doc.is<JsonArray>()) {
-        for (JsonObject item : doc.as<JsonArray>()) {
-          if (item["name"].is<const char*>() && item["url"].is<const char*>()) {
-            bms.push_back({item["name"].as<const char*>(), item["url"].as<const char*>()});
+  if (BoardHAL::g_state.sd_ok) {
+    BoardHAL::SdLockGuard sdGuard;
+    if (SD.exists("/web/bookmarks.json")) {
+      File f = SD.open("/web/bookmarks.json", FILE_READ);
+      if (f) {
+        JsonDocument doc;
+        if (deserializeJson(doc, f) == DeserializationError::Ok && doc.is<JsonArray>()) {
+          for (JsonObject item : doc.as<JsonArray>()) {
+            if (item["name"].is<const char*>() && item["url"].is<const char*>()) {
+              bms.push_back({item["name"].as<const char*>(), item["url"].as<const char*>()});
+            }
           }
         }
+        f.close();
       }
-      f.close();
     }
   }
   if (bms.empty()) {
@@ -844,6 +849,7 @@ inline void refreshSDFileList() {
   ensureMutex();
   std::vector<String> files;
   if (BoardHAL::g_state.sd_ok) {
+    BoardHAL::SdLockGuard sdGuard;
     ensureSDDirs();
     File dir = SD.open("/web/saved");
     if (dir && dir.isDirectory()) {
@@ -867,6 +873,7 @@ inline void refreshSDFileList() {
 
 inline bool saveCurrentCacheToSD() {
   if (!BoardHAL::g_state.sd_ok) return false;
+  BoardHAL::SdLockGuard sdGuard;
   ensureSDDirs();
   if (!SD.exists("/web/cache/page.raw")) return false;
   char dstPath[64];
@@ -1052,6 +1059,7 @@ inline void fetchTask(void* param) {
         size_t totalBytes = 0;
 
         if (BoardHAL::g_state.sd_ok) {
+          BoardHAL::SdLockGuard sdGuard; // keep hot-plug task out during cache write
           ensureSDDirs();
           File cacheF = SD.open("/web/cache/page.raw", FILE_WRITE);
           if (cacheF) {

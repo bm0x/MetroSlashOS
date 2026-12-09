@@ -64,6 +64,18 @@ void styleFlatBox(lv_obj_t* obj, uint32_t bg, uint32_t border, int radius) {
   lv_obj_set_style_outline_width(obj, 0, 0);
 }
 
+// Only re-sets the label text (and triggers an invalidate + realloc) when the
+// text actually changed. Use this for 1 Hz status/live widgets: LVGL's
+// lv_label_set_text() invalidates unconditionally, so calling it every tick
+// with an identical string wastes CPU, heap churn and a full redraw.
+void setLabelIfChanged(lv_obj_t* label, const char* text) {
+  if (!label || !text) return;
+  const char* cur = lv_label_get_text(label);
+  if (!cur || strcmp(cur, text) != 0) {
+    lv_label_set_text(label, text);
+  }
+}
+
 lv_obj_t* createMetroTile(lv_obj_t* parent, int x, int y, int w, int h,
                           uint32_t bg, uint32_t border, const char* tag,
                           const char* title, const char* sub,

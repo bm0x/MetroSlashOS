@@ -75,13 +75,13 @@ static lv_obj_t* createQrWidget(lv_obj_t* parent, const char* text) {
 }
 
 static void syncYtmWidgets() {
-  if (s_ytmTitleLbl)   lv_label_set_text(s_ytmTitleLbl, NetServices::g_ytm.title.c_str());
+  if (s_ytmTitleLbl)   UIKit::setLabelIfChanged(s_ytmTitleLbl, NetServices::g_ytm.title.c_str());
   if (s_ytmArtistLbl) {
     String sub = NetServices::g_ytm.artist + " · " + NetServices::g_ytm.album;
-    lv_label_set_text(s_ytmArtistLbl, sub.c_str());
+    UIKit::setLabelIfChanged(s_ytmArtistLbl, sub.c_str());
   }
   if (s_ytmStatusLbl) {
-    String st;
+    const char* st;
     if (YtmBridge::g_hidPhoneConnected) {
       st = "BLE HID CONECTADO · CONTROL DIRECTO EN TELÉFONO";
     } else if (YtmBridge::g_phoneWebPaired) {
@@ -91,9 +91,9 @@ static void syncYtmWidgets() {
     } else {
       st = "VINCULA BT 'MetroSlashOS-S3' EN TU TELÉFONO (O CONECTA WI-FI)";
     }
-    lv_label_set_text(s_ytmStatusLbl, st.c_str());
+    UIKit::setLabelIfChanged(s_ytmStatusLbl, st);
   }
-  if (s_ytmPlayBtnLbl) lv_label_set_text(s_ytmPlayBtnLbl, NetServices::g_ytm.playing ? "PAUSA" : "PLAY");
+  if (s_ytmPlayBtnLbl) UIKit::setLabelIfChanged(s_ytmPlayBtnLbl, NetServices::g_ytm.playing ? "PAUSA" : "PLAY");
   if (s_ytmBar)        lv_bar_set_value(s_ytmBar, NetServices::g_ytm.progressPct, LV_ANIM_OFF);
 }
 

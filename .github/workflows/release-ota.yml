@@ -23,9 +23,12 @@ jobs:
 
       - name: Resolve Release Version
         id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.version }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_VERSION"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
@@ -75,18 +78,24 @@ jobs:
           cp build/bootloader/bootloader.ino.bin release_out/metroslash_recovery.bin
 
       - name: Generate OTA Manifest (latest.json)
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
           SHA=$(sha256sum release_out/metroslash_os.bin | awk '{print $1}')
+          RSHA=$(sha256sum release_out/metroslash_recovery.bin | awk '{print $1}')
           SIZE=$(stat -c%s release_out/metroslash_os.bin)
           cat <<EOF > release_out/latest.json
           {
             "name": "MetroSlashOS",
-            "version": "${{ steps.ver.outputs.version }}",
-            "tag": "${{ steps.ver.outputs.tag }}",
-            "url": "https://github.com/${{ github.repository }}/releases/latest/download/metroslash_os.bin",
+            "version": "${VERSION}",
+            "tag": "${TAG}",
+            "url": "https://github.com/${REPO}/releases/latest/download/metroslash_os.bin",
             "size": ${SIZE},
             "sha256": "${SHA}",
-            "notes": "MetroSlashOS ${{ steps.ver.outputs.tag }} automatic OTA release"
+            "recovery_sha256": "${RSHA}",
+            "notes": "MetroSlashOS ${TAG} automatic OTA release"
           }
           EOF
           cat release_out/latest.json

@@ -97,8 +97,13 @@ struct OSConfig {
   }
 
   // Zero-loss MicroSD Config Backup & Auto-Restore (survives full USB NVS wipes!)
+  // SECURITY: the Wi-Fi password is NEVER written to the SD card anymore (it used
+  // to be stored in plain text here). Old backups that still contain "w_pass" are
+  // read once for backward compatibility, but the next save rewrites the file
+  // without the password.
   void tryRestoreFromSD() {
     if (wifiSsid.length() > 0 || !BoardHAL::g_state.sd_ok) return;
+    BoardHAL::SdLockGuard sdGuard;
     if (!SD.exists("/data/config_backup.json")) return;
     File f = SD.open("/data/config_backup.json", FILE_READ);
     if (!f) return;
@@ -123,12 +128,13 @@ struct OSConfig {
 
   void backupToSD() const {
     if (!BoardHAL::g_state.sd_ok || wifiSsid.length() == 0) return;
+    BoardHAL::SdLockGuard sdGuard;
     if (!SD.exists("/data")) SD.mkdir("/data");
     File f = SD.open("/data/config_backup.json", FILE_WRITE);
     if (!f) return;
     JsonDocument doc;
     doc["w_ssid"]  = wifiSsid;
-    doc["w_pass"]  = wifiPass;
+    // NOTE: wifiPass is intentionally NOT persisted to SD (plain-text leak risk).
     doc["owner"]   = ownerName;
     doc["theme"]   = themeId;
     doc["tz"]      = tzOffsetHours;

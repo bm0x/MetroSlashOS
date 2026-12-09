@@ -41,25 +41,25 @@ class HomeTilesApp : public IApp {
   void syncLiveWidgets() {
     char tBuf[24], dBuf[48];
     UIKit::getFormattedTime(tBuf, sizeof(tBuf), dBuf, sizeof(dBuf));
-    if (m_clock) lv_label_set_text(m_clock, tBuf);
-    if (m_date)  lv_label_set_text(m_date, dBuf);
+    if (m_clock) UIKit::setLabelIfChanged(m_clock, tBuf);
+    if (m_date)  UIKit::setLabelIfChanged(m_date, dBuf);
 
     if (m_wifiChipLbl) {
       String ws = (WiFi.status() == WL_CONNECTED)
           ? ("WF · " + WiFi.SSID())
           : (NetServices::g_wifiEnabled ? "WF · SIN RED" : "WF · OFF");
-      lv_label_set_text(m_wifiChipLbl, ws.c_str());
+      UIKit::setLabelIfChanged(m_wifiChipLbl, ws.c_str());
     }
     if (m_bleChipLbl) {
-      String bs = !g_cfg.bleEnabled ? "BLE · OFF"
+      const char* bs = !g_cfg.bleEnabled ? "BLE · OFF"
                 : (YtmBridge::g_hidPhoneConnected ? "BLE · TELÉFONO" : "BLE · 5.0");
-      lv_label_set_text(m_bleChipLbl, bs.c_str());
+      UIKit::setLabelIfChanged(m_bleChipLbl, bs);
     }
     if (m_sdChipLbl) {
       char sb[28];
       if (BoardHAL::g_state.sd_ok) snprintf(sb, sizeof(sb), "SD · %lluG", (unsigned long long)(BoardHAL::g_state.sd_total_mb / 1024ULL));
       else snprintf(sb, sizeof(sb), "SD · --");
-      lv_label_set_text(m_sdChipLbl, sb);
+      UIKit::setLabelIfChanged(m_sdChipLbl, sb);
     }
     if (m_glanceMetaLbl) {
       char gm[84];
@@ -68,18 +68,18 @@ class HomeTilesApp : public IApp {
                (unsigned)PIMStorage::g_events.size(),
                (unsigned long)g_osCurrentFps,
                (unsigned)(ESP.getFreePsram() / (1024 * 1024)));
-      lv_label_set_text(m_glanceMetaLbl, gm);
+      UIKit::setLabelIfChanged(m_glanceMetaLbl, gm);
     }
-    if (m_mediaTitleLbl)  lv_label_set_text(m_mediaTitleLbl, NetServices::g_ytm.title.c_str());
-    if (m_mediaArtistLbl) lv_label_set_text(m_mediaArtistLbl, NetServices::g_ytm.artist.c_str());
-    if (m_mediaPlayLbl)   lv_label_set_text(m_mediaPlayLbl, NetServices::g_ytm.playing ? "PAUSA" : "PLAY");
+    if (m_mediaTitleLbl)  UIKit::setLabelIfChanged(m_mediaTitleLbl, NetServices::g_ytm.title.c_str());
+    if (m_mediaArtistLbl) UIKit::setLabelIfChanged(m_mediaArtistLbl, NetServices::g_ytm.artist.c_str());
+    if (m_mediaPlayLbl)   UIKit::setLabelIfChanged(m_mediaPlayLbl, NetServices::g_ytm.playing ? "PAUSA" : "PLAY");
     if (m_mediaBar)       lv_bar_set_value(m_mediaBar, NetServices::g_ytm.progressPct, LV_ANIM_OFF);
 
     if (m_notifHdrLbl && m_notifBodyLbl) {
       int unread = NotifCenter::unreadCount();
       char nh[48];
       snprintf(nh, sizeof(nh), unread > 0 ? "NOTIFICACIONES (%d NUEVAS)" : "NOTIFICACIONES", unread);
-      lv_label_set_text(m_notifHdrLbl, nh);
+      UIKit::setLabelIfChanged(m_notifHdrLbl, nh);
 
       String preview = "Todo al día.\nDesliza desde arriba para centro de acciones o toca para ver notas.";
       NotifCenter::ensureMutex();
@@ -90,7 +90,7 @@ class HomeTilesApp : public IApp {
         }
         xSemaphoreGive(NotifCenter::g_mutex);
       }
-      lv_label_set_text(m_notifBodyLbl, preview.c_str());
+      UIKit::setLabelIfChanged(m_notifBodyLbl, preview.c_str());
     }
   }
 

@@ -3,6 +3,7 @@
 #include <lvgl.h>
 #include <SD.h>
 #include <ArduinoJson.h>
+#include <Waveshare7HAL.h>
 
 enum ThemeId : uint8_t {
   THEME_NOTHING_METRO = 0,
@@ -112,6 +113,8 @@ inline void set(uint8_t id) {
 
 // Optionally load custom accent override from MicroSD: /themes/custom.json
 inline void tryLoadSDThemeOverride() {
+  if (!BoardHAL::g_state.sd_ok) return;
+  BoardHAL::SdLockGuard sdGuard; // serialize vs Core 0 hot-plug task
   if (!SD.exists("/themes/custom.json")) return;
   File f = SD.open("/themes/custom.json", FILE_READ);
   if (!f) return;

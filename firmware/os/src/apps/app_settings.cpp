@@ -652,8 +652,7 @@ class SettingsApp : public IApp {
         // Safe pure-C 10-second trial: never overwrites saved safe clock until confirmed!
         boot_guard_set_display_trial(nextMhz);
         UIKit::showToast("PROBANDO NUEVA FRECUENCIA (AUTO-REVERT 10S)...");
-        lv_refr_now(nullptr);
-        delay(350);
+        lv_refr_now(nullptr); // paint the toast once — NO delay() in UI callbacks!
         UIKit::systemReboot();
       }, LV_EVENT_CLICKED, nullptr);
 
@@ -678,7 +677,7 @@ class SettingsApp : public IApp {
       // SISTEMA v2.0 — Diagnóstico, Auto-Bloqueo, OTA Wi-Fi y Energía/Recovery
       // =====================================================================
       lv_obj_t* h = lv_label_create(pane);
-      lv_label_set_text(h, "METROSLASHOS v2.7.0");
+      lv_label_set_text(h, "METROSLASHOS v3.1.0");
       lv_obj_set_style_text_font(h, &font_doto_28, 0);
       lv_obj_set_style_text_color(h, UIKit::C(th.text), 0);
 
@@ -687,7 +686,7 @@ class SettingsApp : public IApp {
       sys_iso_get_stats(&iso);
       char info[460];
       snprintf(info, sizeof(info),
-        "OS    : METROSLASHOS v2.7.0 (%lu HZ · %s-FB VSYNC)\n"
+        "OS    : METROSLASHOS v3.1.0 (%lu HZ · %s-FB VSYNC)\n"
         "AISL. : CORE1 VISUAL (P4) · CORE0 WI-FI/BLE/NVS · CALM:%lu RESYNC:%lu\n"
         "CPU   : ESP32-S3 @ %lu MHZ (-O2) · PSRAM %u/%u KB · SRAM %u KB\n"
         "FLASH : %u MB (SLOT: %s) · MICROSD: %s (%llu MB) · IP %s",

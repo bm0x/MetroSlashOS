@@ -3,7 +3,9 @@
 #include <WiFi.h>
 #include <SD.h>
 #include <WebServer.h>
+#include <Preferences.h>
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "esp_ota_ops.h"
 #include <Waveshare7HAL.h>
 #include "net_services.h"
@@ -19,8 +21,15 @@ extern volatile uint32_t g_osCurrentFps;
 // METROSLASHOS DEVBRIDGE — LIVE TELEMETRY, REMOTE CONTROL & BMP SCREENSHOTS
 // ============================================================================
 // Works over BOTH USB Serial (115200 baud) and Wi-Fi HTTP (/api/telemetry,
-// /api/screenshot.bmp, /api/dev?cmd=...) so the PC can inspect live memory,
+// /api/screenshot.bmp, POST /api/dev) so the PC can inspect live memory,
 // TLS errors, navigate screens, and capture pixel-perfect 800x480 screenshots!
+//
+// SECURITY (v2.8): every Wi-Fi control/telemetry endpoint now requires the
+// per-device API token (X-Metro-Token header or ?token= arg). The token is
+// generated once on first boot, persisted in NVS and printed over USB serial
+// with the DEV:TOKEN command. This kills blind CSRF/drive-by calls from any
+// web page or unauthenticated LAN client. USB Serial stays token-free (physical
+// access = trusted).
 // ============================================================================
 
 namespace DevBridge {
@@ -28,6 +37,48 @@ namespace DevBridge {
 inline String g_serialLine = "";
 inline SemaphoreHandle_t g_cmdMutex = nullptr;
 inline String g_pendingUiCmd = "";
+
+// ---------------------------------------------------------------------------
+// Per-device HTTP API token (NVS-persisted, 32 hex chars, generated on boot)
+// ---------------------------------------------------------------------------
+inline String g_apiToken = "";
+inline bool   g_apiTokenLoaded = false;
+
+inline String getApiToken() {
+  if (!g_apiTokenLoaded) {
+    Preferences p;
+    p.begin("nmetro", true);
+    g_apiToken = p.getString("api_tok", "");
+    p.end();
+    if (g_apiToken.length() != 32) {
+      static const char kHex[] = "0123456789abcdef";
+      char buf[33];
+      for (int i = 0; i < 32; i++) buf[i] = kHex[esp_random() & 0xF];
+      buf[32] = '\0';
+      g_apiToken = buf;
+      Preferences pw;
+      pw.begin("nmetro", false);
+      pw.putString("api_tok", g_apiToken);
+      pw.end();
+      Serial.printf("[AUTH] Generated HTTP API token: %s\n", g_apiToken.c_str());
+    }
+    g_apiTokenLoaded = true;
+  }
+  return g_apiToken;
+}
+
+// Returns true when the request carries a valid token; otherwise replies 401.
+inline bool requireToken(WebServer& srv) {
+  const String tok = getApiToken();
+  bool ok = false;
+  if (srv.hasHeader("X-Metro-Token")) ok = (srv.header("X-Metro-Token") == tok);
+  if (!ok && srv.hasArg("token"))     ok = (srv.arg("token") == tok);
+  if (!ok) {
+    srv.send(401, "application/json",
+             "{\"error\":\"unauthorized\",\"hint\":\"add ?token=<API_TOKEN> or X-Metro-Token header (get it with DEV:TOKEN on USB serial)\"}");
+  }
+  return ok;
+}
 
 inline void enqueueUiCommand(const String& cmd) {
   if (!g_cmdMutex) g_cmdMutex = xSemaphoreCreateMutex();
@@ -193,6 +244,9 @@ inline String executeCommand(const String& cmdRaw) {
   cmd.trim();
   if (cmd == "STAT") {
     return buildTelemetryJson();
+  } else if (cmd == "TOKEN") {
+    // USB serial only (physical access): reveal the Wi-Fi API token
+    return getApiToken();
   } else if (cmd == "SCREEN") {
     streamBmpToSerial();
     return "OK";
@@ -304,8 +358,8 @@ inline void pollSerial() {
   }
 }
 
-inline const char* getDashboardHtmlPtr() {
-  return R"HTML(<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+inline String buildDashboardHtml() {
+  static const char* kHtml = R"HTML(<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MetroSlashOS · DevBridge Dashboard</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#080808;color:#f2f2f2;font-family:ui-monospace,Consolas,monospace;padding:14px}
@@ -327,7 +381,7 @@ input{width:100%;padding:8px;background:#090909;color:#fff;border:1px solid #333
 </style></head><body>
 <div class="top">
   <div><span class="dot"></span><b>METROSLASHOS</b> · DEVBRIDGE CONTROL CENTER</div>
-  <div class="btns" style="margin:0"><a class="b" href="/ytm">PUENTE TELÉFONO</a><a class="b" href="/api/telemetry" target="_blank">JSON</a></div>
+  <div class="btns" style="margin:0"><a class="b" href="/ytm">PUENTE TELÉFONO</a><a class="b" href="/api/telemetry?token=__TOKEN__" target="_blank">JSON</a></div>
 </div>
 <div class="grid">
   <div class="stat"><div class="k">Versión / Slot</div><div class="v red" id="s_ver">...</div></div>
@@ -340,11 +394,11 @@ input{width:100%;padding:8px;background:#090909;color:#fff;border:1px solid #333
 <div class="main">
   <div class="card">
     <div class="tag">VISTA EN VIVO DEL FRAMEBUFFER (800x480 RGB565)</div>
-    <img id="scr" src="/api/screenshot.bmp" alt="Pantalla MetroSlashOS">
+    <img id="scr" src="/api/screenshot.bmp?token=__TOKEN__" alt="Pantalla MetroSlashOS">
     <div class="btns">
       <button class="pri" onclick="snap()">ACTUALIZAR CAPTURA</button>
       <button id="abtn" onclick="toggleAuto()">AUTO 3s: OFF</button>
-      <a class="b" href="/api/screenshot.bmp" download="metroslash_screen.bmp">DESCARGAR BMP</a>
+      <a class="b" href="/api/screenshot.bmp?token=__TOKEN__" download="metroslash_screen.bmp">DESCARGAR BMP</a>
       <button onclick="run('SCREEN_SD')">GUARDAR EN SD</button>
     </div>
     <div id="ota_bar" style="margin-top:10px;font-size:12px;color:#aaa">OTA: ...</div>
@@ -382,10 +436,11 @@ input{width:100%;padding:8px;background:#090909;color:#fff;border:1px solid #333
   </div>
 </div>
 <script>
+const T='__TOKEN__';
 let autoT=null;
 async function poll(){
   try{
-    const d=await(await fetch('/api/telemetry')).json();
+    const d=await(await fetch('/api/telemetry?token='+T)).json();
     document.getElementById('s_ver').textContent='v'+d.ver+' ('+d.slot+')';
     document.getElementById('s_fps').textContent=d.fps+' HZ';
     document.getElementById('s_sram').textContent=d.sram_free_kb+' / '+d.sram_max_kb+' KB';
@@ -395,19 +450,22 @@ async function poll(){
     document.getElementById('ota_bar').textContent='OTA: '+d.ota;
   }catch(e){}
 }
-function snap(){document.getElementById('scr').src='/api/screenshot.bmp?t='+Date.now();}
+function snap(){document.getElementById('scr').src='/api/screenshot.bmp?t='+Date.now()+'&token='+T;}
 function toggleAuto(){
   const b=document.getElementById('abtn');
   if(autoT){clearInterval(autoT);autoT=null;b.textContent='AUTO 3s: OFF';}
   else{snap();autoT=setInterval(snap,3000);b.textContent='AUTO 3s: ON';}
 }
 async function run(c){
-  const r=await(await fetch('/api/dev?cmd='+encodeURIComponent(c))).text();
+  const r=await(await fetch('/api/dev?token='+T+'&cmd='+encodeURIComponent(c),{method:'POST'})).text();
   document.getElementById('log').textContent='> '+c+' => '+r;
   setTimeout(()=>{poll();snap();},650);
 }
 poll();setInterval(poll,2500);
 </script></body></html>)HTML";
+  String html(kHtml);
+  html.replace("__TOKEN__", getApiToken());
+  return html;
 }
 
 } // namespace DevBridge

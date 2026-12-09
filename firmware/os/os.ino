@@ -106,7 +106,7 @@ void setup() {
   Serial.begin(115200);
   delay(120);
   Serial.println("\n=============================================");
-  Serial.println("  METROSLASHOS v2.7.0 (ZERO-GLITCH 14M/12L)  ");
+  Serial.println("  METROSLASHOS v3.1.0 (ZERO-GLITCH 14M/12L)  ");
   Serial.println("=============================================");
 
   // 1. Low-level C Boot Guard (RTC + NVS boot-loop detection BEFORE Display/LVGL init!)

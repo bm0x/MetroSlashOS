@@ -74,6 +74,23 @@ inline void ensureHALMutexes() {
   if (!g_state.i2c_mutex) g_state.i2c_mutex = xSemaphoreCreateRecursiveMutex();
 }
 
+// RAII guard: serializes ALL MicroSD access across Core 0 (hot-plug task, storage
+// worker) and Core 1 (UI writes) to prevent concurrent FAT corruption.
+// The mutex is recursive, so nested guards within the same task are safe.
+struct SdLockGuard {
+  bool locked = false;
+  explicit SdLockGuard(TickType_t timeoutTicks = portMAX_DELAY) {
+    if (g_state.sd_mutex) {
+      locked = (xSemaphoreTakeRecursive(g_state.sd_mutex, timeoutTicks) == pdTRUE);
+    }
+  }
+  ~SdLockGuard() {
+    if (locked && g_state.sd_mutex) xSemaphoreGiveRecursive(g_state.sd_mutex);
+  }
+  SdLockGuard(const SdLockGuard&) = delete;
+  SdLockGuard& operator=(const SdLockGuard&) = delete;
+};
+
 inline void markUiBusy(uint32_t durationMs = 300) {
   uint32_t until = millis() + durationMs;
   if ((int32_t)(until - g_state.ui_busy_until_ms) > 0) {

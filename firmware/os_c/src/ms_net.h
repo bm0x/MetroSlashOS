@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define MS_OS_VERSION "3.0.1"
+#define MS_OS_VERSION "3.1.0"
 #define MS_MAX_WIFI_APS 10
 #define MS_MAX_NEWS     7
 

@@ -180,6 +180,47 @@ inline String getPairingUrl() {
   return "METROSLASHOS-S3://PAIR-BLE";
 }
 
+// ---- Input sanitization & output escaping (kills stored-XSS chains) ----
+// Strips control characters and caps length on untrusted POST/BLE fields.
+inline String sanitizeField(const String& in, size_t maxLen) {
+  String out;
+  out.reserve(in.length() < maxLen ? in.length() : maxLen);
+  for (unsigned i = 0; i < in.length() && out.length() < maxLen; i++) {
+    char c = in[i];
+    if ((unsigned char)c < 32) continue; // no control chars
+    out += c;
+  }
+  return out;
+}
+
+// Escapes a string for embedding inside a single-quoted HTML attribute.
+inline String htmlAttrEsc(String s) {
+  s.replace("&", "&amp;");
+  s.replace("'", "&#39;");
+  s.replace("<", "&lt;");
+  s.replace(">", "&gt;");
+  return s;
+}
+
+// Escapes a string for embedding inside a JSON string value.
+inline String jsonEsc(const String& in) {
+  String out;
+  out.reserve(in.length() + 8);
+  for (unsigned i = 0; i < in.length(); i++) {
+    char c = in[i];
+    unsigned char u = (unsigned char)c;
+    if (u < 32) { // control chars -> \n \r \t or skipped
+      if (c == '\n') out += "\\n";
+      else if (c == '\r') out += "\\r";
+      else if (c == '\t') out += "\\t";
+      continue;
+    }
+    if (c == '\\' || c == '"') { out += '\\'; }
+    out += c;
+  }
+  return out;
+}
+
 inline String buildPhoneHtml() {
   String ip = WiFi.localIP().toString();
   String hidStatus = g_hidPhoneConnected ? "CONECTADO (CONTROL DIRECTO ACTIVO)" : "NO VINCULADO AÚN";
@@ -202,38 +243,46 @@ inline String buildPhoneHtml() {
     "<h1>PUENTE TELÉFONO · YTM · NOTIF</h1>"
     "<div class='muted'>ESP32 IP: <b>" + ip + "</b><br>"
     "Bluetooth HID: <b style='color:" + String(g_hidPhoneConnected ? "#2ed573" : "#ffa502") + "'>" + hidStatus + "</b></div>"
-    "<div class='row'><a class='btn' href='/dev'>ABRIR DASHBOARD DEVBRIDGE (/dev) -></a></div>"
+    "<div class='row'><a class='btn' href='/dev?token=" + DevBridge::getApiToken() + "'>ABRIR DASHBOARD DEVBRIDGE (/dev) -></a></div>"
     "<a class='btn btn2' href='https://music.youtube.com' target='_blank'>ABRIR YOUTUBE MUSIC EN ESTE TELÉFONO -></a>"
-    "<div class='row'><button class='btn btn2' onclick=\"fetch('/api/lock?mode=lock')\">BLOQUEAR PANTALLA</button>"
-    "<button class='btn btn2' onclick=\"fetch('/api/lock?mode=wake')\">DESPERTAR</button>"
-    "<a class='btn btn2' href='/api/screenshot.bmp' target='_blank'>CAPTURA BMP</a></div>"
+    "<div class='row'><button class='btn btn2' onclick=\"fetch('/api/lock?mode=lock&token='+TOK,{method:'POST'})\">BLOQUEAR PANTALLA</button>"
+    "<button class='btn btn2' onclick=\"fetch('/api/lock?mode=wake&token='+TOK,{method:'POST'})\">DESPERTAR</button>"
+    "<a class='btn btn2' href='/api/screenshot.bmp?token=" + DevBridge::getApiToken() + "' target='_blank'>CAPTURA BMP</a></div>"
     "</div>"
     "<div class='card'><div class='tag'>PASO 1 · CONTROL DIRECTO (SIN APPS)</div>"
     "<p class='muted'>Abre <b>Ajustes &gt; Bluetooth</b> en tu teléfono y vincula <b>MetroSlashOS-S3</b>. "
     "Desde ese momento los botones Play/Pausa, Siguiente, Anterior y Volumen del ESP32 controlarán YouTube Music en tiempo real.</p></div>"
     "<div class='card'><div class='tag'>PASO 2 · SINCRONIZAR PISTA EN PANTALLA</div>"
     "<form action='/api/meta' method='POST'>"
-    "<input name='title' placeholder='Título de la canción' value='" + NetServices::g_ytm.title + "'>"
-    "<input name='artist' placeholder='Artista' value='" + NetServices::g_ytm.artist + "'>"
-    "<input name='album' placeholder='Álbum / Playlist' value='" + NetServices::g_ytm.album + "'>"
+    "<input type='hidden' name='token' value='" + DevBridge::getApiToken() + "'>"
+    "<input name='title' placeholder='Título de la canción' value='" + htmlAttrEsc(NetServices::g_ytm.title) + "'>"
+    "<input name='artist' placeholder='Artista' value='" + htmlAttrEsc(NetServices::g_ytm.artist) + "'>"
+    "<input name='album' placeholder='Álbum / Playlist' value='" + htmlAttrEsc(NetServices::g_ytm.album) + "'>"
     "<button class='btn' type='submit'>ENVIAR METADATOS AL ESP32</button>"
     "</form></div>"
     "<div class='card'><div class='tag'>PASO 3 · NOTIFICACIONES Y RESPUESTAS</div>"
     "<p class='muted'>Para recibir WhatsApp/SMS en el ESP32: usa MacroDroid/Tasker (Android) o Atajos (iPhone) enviando un POST a <b>http://" + ip + "/api/notify</b> (campos: app, sender, msg) o por BLE GATT servicio <b>0xFFF0 / 0xFFF1</b>.</p>"
     "<form action='/api/notify' method='POST'>"
+    "<input type='hidden' name='token' value='" + DevBridge::getApiToken() + "'>"
     "<input name='app' placeholder='App (ej. WhatsApp)' value='WhatsApp'>"
     "<input name='sender' placeholder='Remitente' value='Mi Teléfono'>"
     "<input name='msg' placeholder='Escribe una notificación de prueba...'>"
     "<button class='btn btn2' type='submit'>ENVIAR NOTIFICACIÓN AL ESP32</button>"
     "</form></div>"
     "<div class='card'><div class='tag'>CONTROL RÁPIDO BIDIRECCIONAL</div><div class='row'>"
-    "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=prev')\">|&lt; ANT</button>"
-    "<button class='btn' onclick=\"fetch('/api/cmd?c=toggle')\">PLAY / PAUSA</button>"
-    "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=next')\">SIG &gt;|</button>"
+    "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=prev&token='+TOK,{method:'POST'})\">|&lt; ANT</button>"
+    "<button class='btn' onclick=\"fetch('/api/cmd?c=toggle&token='+TOK,{method:'POST'})\">PLAY / PAUSA</button>"
+    "<button class='btn btn2' onclick=\"fetch('/api/cmd?c=next&token='+TOK,{method:'POST'})\">SIG &gt;|</button>"
     "<div class='card'><div class='tag'>RESPUESTAS DESDE EL ESP32 (EN VIVO)</div>"
     "<div id='rep' class='muted'>Esperando respuestas...</div></div>"
-    "<script>setInterval(()=>{fetch('/api/replies').then(r=>r.json()).then(a=>{"
-    "document.getElementById('rep').innerHTML=a.length?a.map(x=>'<b>'+x.sender+'</b>: '+x.reply).join('<br>'):'Sin respuestas aún.';"
+    "<script>const TOK='" + DevBridge::getApiToken() + "';"
+    "setInterval(()=>{fetch('/api/replies?token='+TOK).then(r=>r.json()).then(a=>{"
+    "const el=document.getElementById('rep');"
+    "if(!a.length){el.textContent='Sin respuestas aún.';return;}"
+    "el.innerHTML='';"
+    "a.forEach(x=>{const b=document.createElement('b');b.textContent=x.sender;"
+    "el.appendChild(b);el.appendChild(document.createTextNode(': '+x.reply));"
+    "el.appendChild(document.createElement('br'));});"
     "}).catch(()=>{});},3000);</script>"
     "</body></html>";
   return html;
@@ -241,6 +290,10 @@ inline String buildPhoneHtml() {
 
 inline void startHttpBridgeIfReady() {
   if (g_httpStarted || WiFi.status() != WL_CONNECTED) return;
+
+  // Collect the auth header so requireToken() can validate X-Metro-Token
+  const char* hdrKeys[] = {"X-Metro-Token"};
+  g_http.collectHeaders(hdrKeys, 1);
 
   g_http.on("/", HTTP_GET, []() {
     g_phoneWebPaired = true;
@@ -258,9 +311,12 @@ inline void startHttpBridgeIfReady() {
 
   g_http.on("/api/meta", HTTP_POST, []() {
     g_phoneWebPaired = true;
-    if (g_http.hasArg("title") && g_http.arg("title").length() > 0)  NetServices::g_ytm.title = g_http.arg("title");
-    if (g_http.hasArg("artist") && g_http.arg("artist").length() > 0) NetServices::g_ytm.artist = g_http.arg("artist");
-    if (g_http.hasArg("album") && g_http.arg("album").length() > 0)  NetServices::g_ytm.album = g_http.arg("album");
+    if (g_http.hasArg("title") && g_http.arg("title").length() > 0)
+      NetServices::g_ytm.title = sanitizeField(g_http.arg("title"), 120);
+    if (g_http.hasArg("artist") && g_http.arg("artist").length() > 0)
+      NetServices::g_ytm.artist = sanitizeField(g_http.arg("artist"), 120);
+    if (g_http.hasArg("album") && g_http.arg("album").length() > 0)
+      NetServices::g_ytm.album = sanitizeField(g_http.arg("album"), 120);
     NetServices::g_ytm.playing = true;
     NetServices::g_ytm.progressPct = 5;
     NetServices::g_ytm.companionConnected = true;
@@ -269,7 +325,8 @@ inline void startHttpBridgeIfReady() {
     g_http.send(303, "text/plain", "OK");
   });
 
-  g_http.on("/api/cmd", HTTP_GET, []() {
+  g_http.on("/api/cmd", HTTP_POST, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     String c = g_http.arg("c");
     if (c == "toggle") {
       NetServices::g_ytm.playing = !NetServices::g_ytm.playing;
@@ -284,6 +341,7 @@ inline void startHttpBridgeIfReady() {
   });
 
   g_http.on("/api/state", HTTP_GET, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     String j = "{\"playing\":" + String(NetServices::g_ytm.playing ? "true" : "false") +
                ",\"hid\":" + String(g_hidPhoneConnected ? "true" : "false") +
                ",\"cmd\":\"" + g_lastCmd + "\",\"seq\":" + String(g_cmdSeq) +
@@ -293,9 +351,10 @@ inline void startHttpBridgeIfReady() {
 
   g_http.on("/api/notify", HTTP_POST, []() {
     g_phoneWebPaired = true;
-    String app = g_http.hasArg("app") ? g_http.arg("app") : "Teléfono";
-    String sender = g_http.hasArg("sender") ? g_http.arg("sender") : "Mensaje";
-    String msg = g_http.hasArg("msg") ? g_http.arg("msg") : g_http.arg("plain");
+    String app = g_http.hasArg("app") ? sanitizeField(g_http.arg("app"), 40) : "Teléfono";
+    String sender = g_http.hasArg("sender") ? sanitizeField(g_http.arg("sender"), 60) : "Mensaje";
+    String msg = g_http.hasArg("msg") ? sanitizeField(g_http.arg("msg"), 400)
+                                      : sanitizeField(g_http.arg("plain"), 400);
     msg.trim();
     if (msg.length() > 0) {
       NotifCenter::push(app, sender, msg);
@@ -309,15 +368,15 @@ inline void startHttpBridgeIfReady() {
   });
 
   g_http.on("/api/replies", HTTP_GET, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     String out = "[";
     NotifCenter::ensureMutex();
     if (xSemaphoreTake(NotifCenter::g_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
       for (size_t i = 0; i < NotifCenter::g_replyQueue.size(); i++) {
         const auto& r = NotifCenter::g_replyQueue[i];
         if (i > 0) out += ",";
-        String esc = r.reply; esc.replace("\"", "'");
-        out += "{\"id\":" + String(r.notifId) + ",\"app\":\"" + r.app +
-               "\",\"sender\":\"" + r.sender + "\",\"reply\":\"" + esc + "\"}";
+        out += "{\"id\":" + String(r.notifId) + ",\"app\":\"" + jsonEsc(r.app) +
+               "\",\"sender\":\"" + jsonEsc(r.sender) + "\",\"reply\":\"" + jsonEsc(r.reply) + "\"}";
       }
       xSemaphoreGive(NotifCenter::g_mutex);
     }
@@ -325,29 +384,35 @@ inline void startHttpBridgeIfReady() {
     g_http.send(200, "application/json", out);
   });
 
-  g_http.on("/api/lock", HTTP_GET, []() {
+  g_http.on("/api/lock", HTTP_POST, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     String mode = g_http.arg("mode");
     DevBridge::enqueueUiCommand(mode == "wake" ? "WAKE" : "LOCK");
     g_http.send(200, "application/json", "{\"ok\":true}");
   });
 
   g_http.on("/dev", HTTP_GET, []() {
-    g_http.send_P(200, "text/html; charset=utf-8", DevBridge::getDashboardHtmlPtr());
+    if (!DevBridge::requireToken(g_http)) return;
+    g_http.send(200, "text/html; charset=utf-8", DevBridge::buildDashboardHtml());
   });
 
   g_http.on("/api/telemetry", HTTP_GET, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     g_http.send(200, "application/json", DevBridge::buildTelemetryJson());
   });
 
   g_http.on("/api/screenshot.bmp", HTTP_GET, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     DevBridge::streamBmpToHttp(g_http);
   });
 
   g_http.on("/api/screenshot", HTTP_GET, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     DevBridge::streamBmpToHttp(g_http);
   });
 
-  g_http.on("/api/dev", HTTP_GET, []() {
+  g_http.on("/api/dev", HTTP_POST, []() {
+    if (!DevBridge::requireToken(g_http)) return;
     String cmd = g_http.arg("cmd");
     cmd.trim();
     if (cmd == "STAT") {
@@ -371,6 +436,7 @@ inline void startHttpBridgeIfReady() {
   g_http.begin();
   g_httpStarted = true;
   Serial.printf("[YTM-HTTP] Phone QR Bridge live at %s\n", getPairingUrl().c_str());
+  Serial.printf("[YTM-HTTP] API token (DEV:TOKEN): %s\n", DevBridge::getApiToken().c_str());
 }
 
 inline void poll() {

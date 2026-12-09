@@ -65,12 +65,15 @@ inline void saveEvents() {
 
   // Mirror to NVS (safe up to ~4 KB) and MicroSD (/data/events.json)
   if (json.length() < 3500) {
+    sys_iso_flash_begin(); // Level-3: shield RGB DMA while writing flash from Core 1
     Preferences p;
     p.begin("nmetro_pim", false);
     p.putString("events", json);
     p.end();
+    sys_iso_flash_end();
   }
   if (BoardHAL::g_state.sd_ok) {
+    BoardHAL::SdLockGuard sdGuard; // serialize vs Core 0 hot-plug task
     ensureDataDir();
     File f = SD.open("/data/events.json", FILE_WRITE);
     if (f) { f.print(json); f.close(); }
@@ -91,12 +94,15 @@ inline void saveNotes() {
   serializeJson(doc, json);
 
   if (json.length() < 3500) {
+    sys_iso_flash_begin(); // Level-3: shield RGB DMA while writing flash from Core 1
     Preferences p;
     p.begin("nmetro_pim", false);
     p.putString("notes", json);
     p.end();
+    sys_iso_flash_end();
   }
   if (BoardHAL::g_state.sd_ok) {
+    BoardHAL::SdLockGuard sdGuard; // serialize vs Core 0 hot-plug task
     ensureDataDir();
     File f = SD.open("/data/notes.json", FILE_WRITE);
     if (f) { f.print(json); f.close(); }
@@ -109,9 +115,12 @@ inline void load() {
 
   // 1. Load Events (prefer MicroSD, fallback to NVS)
   String evJson = "";
-  if (BoardHAL::g_state.sd_ok && SD.exists("/data/events.json")) {
-    File f = SD.open("/data/events.json", FILE_READ);
-    if (f) { evJson = f.readString(); f.close(); }
+  if (BoardHAL::g_state.sd_ok) {
+    BoardHAL::SdLockGuard sdGuard;
+    if (SD.exists("/data/events.json")) {
+      File f = SD.open("/data/events.json", FILE_READ);
+      if (f) { evJson = f.readString(); f.close(); }
+    }
   }
   if (evJson.length() == 0) {
     Preferences p;
@@ -140,9 +149,12 @@ inline void load() {
 
   // 2. Load Notes (prefer MicroSD, fallback to NVS)
   String nJson = "";
-  if (BoardHAL::g_state.sd_ok && SD.exists("/data/notes.json")) {
-    File f = SD.open("/data/notes.json", FILE_READ);
-    if (f) { nJson = f.readString(); f.close(); }
+  if (BoardHAL::g_state.sd_ok) {
+    BoardHAL::SdLockGuard sdGuard;
+    if (SD.exists("/data/notes.json")) {
+      File f = SD.open("/data/notes.json", FILE_READ);
+      if (f) { nJson = f.readString(); f.close(); }
+    }
   }
   if (nJson.length() == 0) {
     Preferences p;

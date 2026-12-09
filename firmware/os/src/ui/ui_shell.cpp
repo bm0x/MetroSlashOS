@@ -1146,7 +1146,7 @@ static void buildBootScreen() {
   lv_obj_remove_flag(s_bootOverlay, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* topTag = lv_label_create(s_bootOverlay);
-  lv_label_set_text(topTag, "METROSLASHOS v2.7.0  ·  ZERO-GLITCH 14M/12L · TRIPLE-FB");
+  lv_label_set_text(topTag, "METROSLASHOS v3.1.0  ·  ZERO-GLITCH 14M/12L · TRIPLE-FB");
   lv_obj_set_style_text_font(topTag, &font_sm_12, 0);
   lv_obj_set_style_text_color(topTag, UIKit::C(0x666666), 0);
   lv_obj_align(topTag, LV_ALIGN_TOP_MID, 0, 32);
@@ -1179,7 +1179,7 @@ static void buildBootScreen() {
   lv_obj_set_style_radius(s_bootBar, 0, LV_PART_INDICATOR);
 
   s_bootStepLbl = lv_label_create(s_bootOverlay);
-  lv_label_set_text(s_bootStepLbl, "CARGANDO METROSLASHOS v2.7.0...");
+  lv_label_set_text(s_bootStepLbl, "CARGANDO METROSLASHOS v3.1.0...");
   lv_obj_set_style_text_font(s_bootStepLbl, &font_sm_14, 0);
   lv_obj_set_style_text_color(s_bootStepLbl, UIKit::C(0xAAAAAA), 0);
   lv_obj_align(s_bootStepLbl, LV_ALIGN_CENTER, 0, 74);
@@ -1325,7 +1325,7 @@ void tick() {
         else if (s_bootProgress < 50) lv_label_set_text(s_bootStepLbl, BoardHAL::g_state.sd_ok ? "STORAGE // MICROSD CMD0 + NVS WEAR-GUARD" : "STORAGE // CMD0 HOT-PLUG + NVS WEAR-GUARD");
         else if (s_bootProgress < 75) lv_label_set_text(s_bootStepLbl, "PWR // LOCK SCREEN · DOBLE TOQUE GT911 · OTA");
         else if (s_bootProgress < 96) lv_label_set_text(s_bootStepLbl, "CORE0 // WI-FI + BLE + NVS AISLADOS DE CORE1");
-        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v2.7.0");
+        else                          lv_label_set_text(s_bootStepLbl, "SHELL // ABRIENDO METROSLASHOS v3.1.0");
       }
       if (s_bootProgress >= 100) {
         s_bootFinished = true;
@@ -1488,18 +1488,18 @@ void tick() {
     char tBuf[24], dBuf[48];
     struct tm ti;
     UIKit::getFormattedTime(tBuf, sizeof(tBuf), dBuf, sizeof(dBuf), &ti);
-    if (s_sbClock) lv_label_set_text(s_sbClock, tBuf);
+    if (s_sbClock) UIKit::setLabelIfChanged(s_sbClock, tBuf);
 
     if (s_sbWifi) {
       if (!NetServices::g_wifiEnabled) {
-        lv_label_set_text(s_sbWifi, "WIFI-");
+        UIKit::setLabelIfChanged(s_sbWifi, "WIFI-");
         lv_obj_set_style_text_color(s_sbWifi, UIKit::C(th.muted), 0);
       } else if (WiFi.status() == WL_CONNECTED) {
         char wb[20]; snprintf(wb, sizeof(wb), "WF %d", (int)WiFi.RSSI());
-        lv_label_set_text(s_sbWifi, wb);
+        UIKit::setLabelIfChanged(s_sbWifi, wb);
         lv_obj_set_style_text_color(s_sbWifi, UIKit::C(th.text), 0);
       } else {
-        lv_label_set_text(s_sbWifi, "WI-FI");
+        UIKit::setLabelIfChanged(s_sbWifi, "WI-FI");
         lv_obj_set_style_text_color(s_sbWifi, UIKit::C(th.muted), 0);
       }
     }
