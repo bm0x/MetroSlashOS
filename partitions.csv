@@ -1,0 +1,10 @@
+# MetroSlashOS v5.0 — 16MB Professional Partition Table (Factory Recovery + OTA A/B + CoreDump + Storage)
+# Name,     Type, SubType,  Offset,   Size,     Flags
+nvs,        data, nvs,      0x9000,   0x10000,
+otadata,    data, ota,      0x19000,  0x2000,
+phy_init,   data, phy,      0x1b000,  0x1000,
+coredump,   data, coredump, 0x1c000,  0x10000,
+factory,    app,  factory,  0x30000,  0x200000,
+ota_0,      app,  ota_0,    0x230000, 0x400000,
+ota_1,      app,  ota_1,    0x630000, 0x400000,
+storage,    data, spiffs,   0xA30000, 0x5D0000,

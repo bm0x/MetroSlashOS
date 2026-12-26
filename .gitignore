@@ -1,6 +1,10 @@
 # Local self-contained toolchain & build outputs
 .tools/
 build/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
 *.elf
 *.map
 compile_commands.json

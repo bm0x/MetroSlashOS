@@ -78,6 +78,7 @@ $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, 'None', 8, 'One'
 $sp.DtrEnable = $false
 $sp.RtsEnable = $false
 $sp.ReadTimeout = 5000
+if ($Action -eq "screenshot") { $sp.ReadBufferSize = 131072 }
 $sp.Open()
 try {
   Start-Sleep -Milliseconds 150
@@ -100,7 +101,6 @@ try {
     Start-Sleep -Milliseconds 400
     Write-Host $sp.ReadExisting()
   } elseif ($Action -eq "screenshot") {
-    $sp.ReadBufferSize = 131072
     $sp.WriteLine("DEV:SCREEN")
     $len = 0
     for ($tries = 0; $tries -lt 40; $tries++) {

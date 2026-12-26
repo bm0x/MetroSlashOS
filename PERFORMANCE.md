@@ -12,6 +12,19 @@ Notas de optimización, cómo medir y experimentos pendientes de validación en 
 - **Metodología**: medir baseline → aplicar 1 cambio → medir → comparar.
   Nunca varios cambios a la vez. Anotar también SRAM/PSRAM libre en el JSON.
 
+## Aplicado en v3.2.0 (SRAM Extrema + MediaCast 0-Libs + YouTube Music QR OAuth)
+
+| Cambio | Dónde | Por qué |
+| :--- | :--- | :--- |
+| `heap_caps_malloc_extmem_enable(512)` | `os.ino` (`setup`) | Baja el umbral de `malloc`/`new`/`String`/LwIP de 4096 B a **512 B**: buffers dinámicos Wi-Fi/TCP (~1.6 KB), JSON y Strings medianos pasan solos a los 8 MB de PSRAM. |
+| BLE 5.0 LE 100% Bajo Demanda | `net_services.h`, `ytm_bridge.h`, `app_ytmusic.cpp`, `app_settings.cpp` | Arranca dormido (**+96 KB de SRAM libres desde el boot**). Despierta al abrir YouTube Music, pulsar teclas multimedia o escanear BT; auto-duerme por inactividad y se suspende con Toast antes de OTA, TLS o MediaCast. |
+| Wi-Fi `WIFI_BW20` + Modem Sleep | `net_services.h` | Canal de 20 MHz y `WIFI_PS_MIN_MODEM` reducen colas AMPDU y carga RF sin penalizar HTTP/Cast. |
+| Pilas FreeRTOS en PSRAM (`WithCaps`) | `net_services.h`, `web_engine.h`, `media_cast.h`, `mem_monitor.h` | `web_fetch` (10 KB), `metronet` (10 KB), `pro_web` (8 KB), `ble_conn` (8 KB), `mcast_wk` (8 KB) y `ytm_cmd` (6 KB) usan PSRAM y se liberan con `vTaskDeleteWithCaps(nullptr)`. |
+| MediaCast Zero-Library | `services/media_cast.h`, `apps/app_mediacast.cpp` | Descubrimiento y control nativo DLNA/UPnP (SOAP + parser XML por ventana deslizante de 4 KB en PSRAM), Chromecast/DIAL (`POST /apps/YouTube`) y AirPlay con `mdns_init()`/`mdns_free()` efímero (**0 KB de SRAM en reposo**). |
+| YouTube Music QR OAuth 2.0 + Listas | `services/ytm_oauth.h`, `apps/app_ytmusic.cpp`, `ytm_bridge.h` | Flujo oficial Google OAuth 2.0 Device Flow por QR + YouTube Data API v3 con buffer HTTPS de 48 KB y tablas de playlists/canciones en PSRAM para enviar en 1 toque a MediaCast. |
+| Fallback Flash LittleFS 0-RAM + Diag | `core/os_config.h`, `core/mem_monitor.h` | Monta y desmonta LittleFS al vuelo cuando no hay MicroSD (**0 KB permanentes**) y registra `esp_reset_reason()` + contadores de boots/crashes en NVS (`nmetro_diag`). |
+| Liberación de QR y cero `String` 1 Hz | `app_ytmusic.cpp`, `app_home.cpp` | Libera los 62 KB de `s_qrBuf` al salir de YouTube Music y reemplaza concatenación `String` de notificaciones en Home por `snprintf` en pila. |
+
 ## Aplicado en v3.1.0 (verificable por compilación)
 
 | Cambio | Dónde | Por qué |

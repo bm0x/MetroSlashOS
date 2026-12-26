@@ -5,6 +5,15 @@
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
+# Si el workspace se abrio por un junction/alias (ej. 'Rafael Méndez' -> 'Rafael'),
+# resolvemos la raiz fisica real para que arduino-cli siga los enlaces de .tools\data\packages sin error.
+$pkgLink = Get-Item (Join-Path $Root ".tools\data\packages") -Force -ErrorAction SilentlyContinue
+if ($pkgLink -and $pkgLink.Target) {
+  $realPkg = if ($pkgLink.Target -is [array]) { $pkgLink.Target[0] } else { $pkgLink.Target }
+  if (Test-Path $realPkg) {
+    $Root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $realPkg))
+  }
+}
 Push-Location $Root
 try {
   $Cli  = Join-Path $Root ".tools\arduino-cli.exe"
@@ -51,7 +60,7 @@ directories:
   }
 
   if ($Target -eq "all" -or $Target -eq "os") {
-    Write-Host "`n=== [2/2] Compilando MetroSlashOS v3.1.2 (-O2, Zero-Glitch 14MHz/12L, ota_0 @ 0x210000) ===" -ForegroundColor Cyan
+    Write-Host "`n=== [2/2] Compilando MetroSlashOS v4.1.0 ToolKit Pro (-O2, ota_0 @ 0x210000) ===" -ForegroundColor Cyan
     New-Item -ItemType Directory -Force -Path "build\os" | Out-Null
     & $Cli compile --fqbn $Fqbn --config-file $Cfg --libraries $Libs `
       --build-property "upload.maximum_size=6291456" `
